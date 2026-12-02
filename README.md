@@ -50,6 +50,8 @@ Run the installer and configuration deployer in the shell that matches your Veea
 
 Please see the [How to Install](https://github.com/tigattack/VeeamNotify/wiki/%F0%9F%94%A7-How-to-Install) wiki page.
 
+After upgrading Veeam or switching shells, run `resources\DeployVeeamConfiguration.ps1` from your VeeamNotify installation in the matching shell. Pass `-InstallParentPath` if you installed outside `C:\VeeamScripts`. The deployer updates standard VeeamNotify hooks; **All** mode leaves unrelated hooks alone. For manually configured hooks, point the job directly at the matching PowerShell executable with `-File` and the path to `Bootstrap.ps1`.
+
 ## Configuration
 
 Default configuration can be found in `C:\VeeamScripts\VeeamNotify\config\conf.example.json`
