@@ -697,7 +697,7 @@ function Invoke-DeploymentTool {
 	# Query for configuration deployment script.
 	$runDeploymentToolPrompt = @{
 		Title        = 'Configuration Deployment Tool'
-		Description  = "Would you like to to run the VeeamNotify configuration deployment tool?`nNone of your job configurations will be modified without confirmation."
+		Description  = "Run the VeeamNotify configuration deployment tool in this shell?`nUse Windows PowerShell 5.1 for VBR 12 or the PowerShell 7 version required by your VBR 13 build."
 		Default      = 'Yes'
 		OptionATitle = 'Run Deployment Tool'
 		OptionBTitle = 'Skip Deployment Tool'

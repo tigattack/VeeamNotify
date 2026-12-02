@@ -306,20 +306,19 @@ function Start-JobConfiguration {
 
 # Main script execution starts here
 
-# Get PowerShell path
-try {
-	$powershellExePath = (Get-Command -Name 'pwsh.exe' -ErrorAction Stop).Path
-}
-catch {
-	DeploymentError
-}
-
-$newPostScriptCmd = "$powershellExePath -NoProfile -ExecutionPolicy Bypass -File $(Join-Path -Path "$InstallParentPath" -ChildPath 'VeeamNotify\Bootstrap.ps1')"
-
 Write-StatusMessage -Message "Importing Veeam module and discovering supported jobs, please wait...`n"
 
-# Import Veeam module
-Import-Module Veeam.Backup.PowerShell -DisableNameChecking
+try {
+	Import-Module Veeam.Backup.PowerShell -DisableNameChecking -ErrorAction Stop
+}
+catch {
+	throw "Could not load Veeam.Backup.PowerShell in PowerShell $($PSVersionTable.PSVersion). Run deployment in Windows PowerShell 5.1 for VBR 12 or the PowerShell 7 version required by VBR 13. Module error: $($_.Exception.Message)"
+}
+
+$powershellExe = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' }
+$powershellExePath = Join-Path -Path $PSHOME -ChildPath $powershellExe
+$bootstrapPath = Join-Path -Path $InstallParentPath -ChildPath 'VeeamNotify\Bootstrap.ps1'
+$newPostScriptCmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $powershellExePath, $bootstrapPath
 
 # Get all supported jobs
 $backupJobs = Get-VBRJob -WarningAction SilentlyContinue | Where-Object {

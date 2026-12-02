@@ -41,9 +41,12 @@ As much relevant information as I've been able to discover from such backup sess
 
 ## Installation
 
-Requirements:
-* Veeam Backup & Replication 12 or higher
-* PowerShell 7
+Run the installer and configuration deployer in the shell that matches your Veeam Backup & Replication (VBR) version:
+
+| VBR | Shell                                                                     |
+| --- | ------------------------------------------------------------------------- |
+| 12  | Windows PowerShell 5.1 (`powershell.exe`)                                 |
+| 13+ | PowerShell 7 (`pwsh.exe`), using the version required by your Veeam build |
 
 Please see the [How to Install](https://github.com/tigattack/VeeamNotify/wiki/%F0%9F%94%A7-How-to-Install) wiki page.
 
