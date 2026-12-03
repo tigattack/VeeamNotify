@@ -57,6 +57,16 @@ Describe 'Installer deployment shell selection' {
 		Get-VeeamDeploymentShell | Should -BeExactly $expected
 	}
 
+	It 'reads the manifest when Windows PowerShell reports VBR 13 as version 0.0' {
+		$manifestPath = Join-Path $TestDrive 'Veeam.Backup.PowerShell.psd1'
+		Set-Content -LiteralPath $manifestPath -Value "@{ ModuleVersion = '13.0.2.29'; PowerShellVersion = '7.0' }"
+		Mock Get-Module { [pscustomobject]@{ Version = [version]'0.0'; Path = $manifestPath } } -ParameterFilter { $ListAvailable -and $Name -eq 'Veeam.Backup.PowerShell' }
+		$expected = Join-Path $TestDrive 'PowerShell/7/pwsh.exe'
+		$null = New-Item -Path $expected -ItemType File -Force
+
+		Get-VeeamDeploymentShell | Should -BeExactly $expected
+	}
+
 	It 'rejects <Scenario> module metadata' -ForEach @(
 		@{ Scenario = 'missing'; Versions = @() }
 		@{ Scenario = 'ambiguous'; Versions = @('12.0', '13.0') }

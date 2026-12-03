@@ -692,7 +692,15 @@ function Get-VeeamDeploymentShell {
 	if ($PSVersionTable.PSEdition -eq 'Core') {
 		$moduleQuery.SkipEditionCheck = $true
 	}
-	$versions = @(Get-Module @moduleQuery | ForEach-Object { $_.Version.Major } | Sort-Object -Unique)
+	$versions = @(Get-Module @moduleQuery | ForEach-Object {
+			if ($_.Version.Major -eq 0 -and $_.Path -like '*.psd1') {
+				$manifest = Import-PowerShellDataFile -LiteralPath $_.Path
+				([version]$manifest.ModuleVersion).Major
+			}
+			else {
+				$_.Version.Major
+			}
+		} | Sort-Object -Unique)
 	if ($versions.Count -ne 1 -or $versions[0] -notin 12, 13) {
 		throw 'Could not identify a single supported Veeam PowerShell module version (12 or 13). Verify the Veeam console is installed, or run DeployVeeamConfiguration.ps1 manually in the matching shell.'
 	}
