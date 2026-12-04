@@ -1,107 +1,44 @@
-param (
-	[Parameter(ParameterSetName = 'Branch')]
-	[Parameter(ParameterSetName = 'PR')]
-	[string]$Branch,
-	[Parameter(ParameterSetName = 'PR')]
-	[switch]$IsPr,
-	[Parameter(Mandatory, ParameterSetName = 'PR')]
-	[int]$PrId
-)
-
 Describe 'Installer.ps1' {
 	BeforeAll {
-		# Use TestDrive for installation directory
-		$installDir = (Join-Path -Path $TestDrive -ChildPath 'VeeamNotifyInstall')
-		New-Item -Path $installDir -ItemType Directory -Force | Out-Null
-
-		# Get installer path
-		$installerPath = (Get-ChildItem -Path (Split-Path -Path $PSScriptRoot -Parent) -Filter 'Installer.ps1').FullName
-
-		# Define installer params
-		$installerParams = @{
-			NonInteractive    = $true
-			InstallParentPath = $installDir
+		$repoRoot = Split-Path -Path $PSScriptRoot -Parent
+		$installerPath = Join-Path $repoRoot 'Installer.ps1'
+		$installDir = New-Item -Path (Join-Path $TestDrive 'install') -ItemType Directory
+		$fixtureArchive = Join-Path $TestDrive 'checkout.zip'
+		$fixtureBranch = 'pester-' + [guid]::NewGuid().ToString('N')
+		$files = @(git -C $repoRoot ls-tree -r --name-only HEAD -- Bootstrap.ps1 AlertSender.ps1 config resources)
+		if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) {
+			throw 'Could not list installer fixture files from HEAD.'
 		}
-
-		# Define critical files that should exist in any version
-		$criticalFiles = @(
-			'.\Bootstrap.ps1',
-			'.\AlertSender.ps1',
-			'.\resources\version.txt'
-		)
-
-		# Define basic check for any installation
-		[scriptblock]$criticalFilesCheck = {
-			# Check that installation directory exists
-			(Join-Path -Path "$installDir" -ChildPath 'VeeamNotify') | Should -Exist
-
-			# Check for critical files that should exist in any version
-			foreach ($file in $criticalFiles) {
-				Join-Path -Path "$installDir" -ChildPath 'VeeamNotify' | Join-Path -ChildPath $file | Should -Exist
-			}
+		foreach ($requiredFile in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt') {
+			$files | Should -Contain $requiredFile
 		}
-
-		# Define expected files for current repository state (for branch-based installations)
-		$repoFiles = @(
-			'.\Bootstrap.ps1',
-			'.\AlertSender.ps1'
-		)
-		$repoFiles += $(
-			foreach ($dir in 'resources', 'config') {
-				$files = Get-ChildItem -Path "$(Split-Path -Path $PSScriptRoot -Parent)\$dir" -File -Recurse
-				foreach ($file in $files) {
-					[string]($file | Resolve-Path -Relative)
-				}
-			}
-		)
-
-		# Define required files check for branch-based installations
-		[scriptblock]$repoFilesCheck = {
-			foreach ($file in $repoFiles) {
-				Join-Path -Path "$installDir" -ChildPath 'VeeamNotify' | Join-Path -ChildPath $file | Should -Exist
-			}
+		# shortcut: match the installer's expected ZIP root; add a GitHub-style root fixture when testing the timestamp-based fallback.
+		git -C $repoRoot archive --format=zip "--output=$fixtureArchive" "--prefix=VeeamNotify-$fixtureBranch/" HEAD -- $files
+		if ($LASTEXITCODE -ne 0) {
+			throw 'Could not build installer fixture archive from HEAD.'
 		}
 	}
 
-	It 'Install from specific version' {
-		$defaultVersion = 'v1.1.1'
-		Write-Host "Installing from version: $defaultVersion"
-		# Run installer
-		& $installerPath -Version $defaultVersion @installerParams
+	It 'installs the checkout snapshot from a mocked GitHub branch' {
+		$api = 'https://api.github.com/repos/tigattack/VeeamNotify'
+		Mock Invoke-RestMethod {
+			switch ([string]$Uri) {
+				"$api/releases" { return @() }
+				"$api/branches" { return [pscustomobject]@{ name = $fixtureBranch } }
+				default { throw "Unexpected API request: $Uri" }
+			}
+		}
+		Mock Invoke-WebRequest {
+			[string]$Uri | Should -BeExactly "$api/zipball/$fixtureBranch"
+			Copy-Item -LiteralPath $fixtureArchive -Destination $OutFile
+		}
 
-		# Only check for critical files when installing from a specific version
-		Invoke-Command -ScriptBlock $criticalFilesCheck
-	}
-
-	It 'Install from latest release' {
-		Write-Host 'Installing from latest release'
-		# Run installer
-		& $installerPath -Latest Release @installerParams
-
-		# Only check for critical files when installing from release
-		Invoke-Command -ScriptBlock $criticalFilesCheck
-	}
-
-	It 'Install from current branch' -Skip:($IsPr -or [string]::IsNullOrWhitespace($Branch)) {
-		Write-Host "Installing from branch: $Branch"
-		# Call installer with branch parameter
-		& $installerPath -Branch $Branch @installerParams
-
-		# Check for expected files from current stqte
-		Invoke-Command -ScriptBlock $repoFilesCheck
-	}
-
-	It 'Install from PR' -Skip:(-not $IsPr) {
-		Write-Host "Installing from PR #$PrId"
-		# Call installer with PR parameter
-		& $installerPath -PullRequest $PrId @installerParams
-
-		# Check for expected files from current stqte
-		Invoke-Command -ScriptBlock $repoFilesCheck
-	}
-
-	AfterEach {
-		# Remove temp install dir
-		Remove-Item -Path $installDir -Recurse -Force
+		& $installerPath -Branch $fixtureBranch -InstallParentPath $installDir.FullName -NonInteractive
+		$LASTEXITCODE | Should -Be 0
+		Should -Invoke Invoke-WebRequest -Exactly -Times 1
+		$projectDir = Join-Path $installDir.FullName 'VeeamNotify'
+		foreach ($file in $files) {
+			Join-Path $projectDir $file | Should -Exist
+		}
 	}
 }

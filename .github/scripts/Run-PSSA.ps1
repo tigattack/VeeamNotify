@@ -2,70 +2,47 @@ param (
 	[array]$Files
 )
 
-# init variables
-$errors = $warnings = $infos = $unknowns = 0
-
-# Define function to handle GitHub Actions output
-function Out-Severity {
-	param(
-		$InputObject
-	)
-
-	foreach ($i in $InputObject) {
-		Switch ($i.Severity) {
-			{$_ -eq 'Error' -or $_ -eq 'ParseError'} {
-				Write-Output "::error file=$($i.ScriptName),line=$($i.Line),col=$($i.Column)::$($i.RuleName) - $($i.Message)"
-				$script:errors++
-			}
-			{$_ -eq 'Warning'} {
-				Write-Output "::error file=$($i.ScriptName),line=$($i.Line),col=$($i.Column)::$($i.RuleName) - $($i.Message)"
-				$script:warnings++
-			}
-			{$_ -eq 'Information'} {
-				Write-Output "::warning file=$($i.ScriptName),line=$($i.Line),col=$($i.Column)::$($i.RuleName) - $($i.Message)"
-				$script:infos++
-			}
-			Default {
-				Write-Output "::debug file=$($i.ScriptName),line=$($i.Line),col=$($i.Column)::$($i.RuleName) - $($i.Message)"
-				$script:unknowns++
-			}
-		}
-	}
-}
-
 $ErrorActionPreference = 'Stop'
+$failed = $false
+$settings = Import-PowerShellDataFile "$PSScriptRoot/pssa-settings.psd1"
+$casingSettings = @{
+	IncludeRules = @('PSUseCorrectCasing')
+	Rules = @{ PSUseCorrectCasing = $settings.Rules.PSUseCorrectCasing }
+}
+# Invoke-ScriptAnalyzer can crash while checking casing: https://github.com/PowerShell/PSScriptAnalyzer/issues/1708
+# Remove this workaround once https://github.com/PowerShell/PSScriptAnalyzer/pull/2206 ships in the pinned version and hosted lint passes with the rule enabled.
+$settings.Rules.PSUseCorrectCasing = @{ Enable = $false }
 
-# Run PSSA
 foreach ($file in $Files) {
-	try {
-		Write-Output "$($file) is being analysed..."
-		Invoke-ScriptAnalyzer -Path $file -Settings ./.github/scripts/pssa-settings.psd1 -OutVariable analysis | Out-Null
-		Format-List -InputObject $analysis
+	$path = Resolve-Path -LiteralPath $file -Relative
+	$annotationPath = $path.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A').Replace(':', '%3A').Replace(',', '%2C')
+	$source = Get-Content -LiteralPath $file -Raw
+	if ($source -and (Invoke-Formatter -ScriptDefinition $source -Settings $casingSettings) -cne $source) {
+		Write-Output "::error file=${annotationPath}::PowerShell command or parameter casing differs from Invoke-Formatter."
+		$failed = $true
+	}
 
-		If ($analysis) {
-			Write-Output 'Determining and reporting severity of analysis results...'
-			Out-Severity -InputObject $analysis
+	foreach ($issue in (Invoke-ScriptAnalyzer -Path $file -Settings $settings)) {
+		# The hosted lint runner does not have the Veeam assemblies.
+		if ($issue.Severity -eq 'Information' -and $issue.RuleName -eq 'TypeNotFound' -and
+			$issue.ScriptName -eq 'VBRSessionInfo.psm1' -and $issue.Message -like "*'Veeam.Backup.Core.CBackupSession'*") {
+			continue
 		}
 
-		Write-Output "$($file) was analysed; it has $($analysis.Count) issues."
+		$level = 'warning'
+		if ($issue.Severity -in 'Error', 'ParseError', 'Warning') {
+			$level = 'error'
+			$failed = $true
+		}
+		$message = "$($issue.RuleName) - $($issue.Message)".Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+		$location = "file=$annotationPath"
+		if ($issue.Line -gt 0) {
+			$location += ",line=$($issue.Line),col=$($issue.Column)"
+		}
+		Write-Output "::${level} ${location}::$message"
 	}
-	catch {
-		Write-Output "Error analysing $($file): $($_.Exception.Message)"
-	}
 }
 
-Write-Output "`nNOTE: In an effort to better enforce good practices, this script is configured to report analysis results as follows:"
-Write-Output 'Error and warning messages as errors and informational messages as warnings.'
-
-# Report true results
-If ($unknowns -gt 0) {
-	Write-Output "`nTrue result: $errors errors, $warnings warnings, $infos infos, and $unknowns unknowns in total."
-}
-Else {
-	Write-Output `n"True result: $errors errors, $warnings warnings, and $infos infos in total."
-}
-
-# Exit with error if any PSSA errors
-If ($errors -gt 0 -or $warnings -gt 0) {
+if ($failed) {
 	exit 1
 }

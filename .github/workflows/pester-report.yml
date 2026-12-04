@@ -6,13 +6,31 @@ on:
     workflows: [Pester]
     types: [completed]
 
+permissions:
+  actions: read
+  checks: write
+  contents: read
+
 jobs:
   report:
+    if: github.event.workflow_run.event != 'workflow_dispatch' && github.event.workflow_run.conclusion != 'cancelled'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
     steps:
-      - uses: dorny/test-reporter@v3
+      - uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        id: report
         with:
-          artifact: Pester-Results
-          name: Pester Tests
-          path: '*.xml'
+          artifact: Pester-Results-${{ matrix.shell }}
+          name: Pester Tests (${{ matrix.shell }})
+          path: testResults.xml
           reporter: jest-junit
+          use-actions-summary: false
+
+      - name: Add results to the run summary
+        if: ${{ !cancelled() && steps.report.outputs.summary_file != '' }}
+        env:
+          REPORT_FILE: ${{ steps.report.outputs.summary_file }}
+        run: cat -- "$REPORT_FILE" >> "$GITHUB_STEP_SUMMARY"

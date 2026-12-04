@@ -3,63 +3,67 @@ name: Pester
 
 on:
   push:
+    branches: [main]
   pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  test:
+  matrix:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [powershell, pwsh]
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Detect PR or branch
-        id: detect
-        shell: bash
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
-            # For PRs, extract PR number
-            if [[ "$GITHUB_REF" =~ refs/pull/([0-9]+)/merge ]]; then
-              PR_ID=${BASH_REMATCH[1]}
-              echo "IS_PR=true" >> $GITHUB_OUTPUT
-              echo "PR_ID=$PR_ID" >> $GITHUB_OUTPUT
-              echo "Current PR ID: $PR_ID"
-            fi
-          else
-            # For pushes, extract the branch name from GITHUB_REF
-            BRANCH=${GITHUB_REF#refs/heads/}
-            echo "IS_PR=false" >> $GITHUB_OUTPUT
-            echo "BRANCH=$BRANCH" >> $GITHUB_OUTPUT
-            echo "Current branch: $BRANCH"
-          fi
-
-      - name: Run Pester
+      - name: Run Pester in Windows PowerShell
+        if: matrix.shell == 'powershell'
         shell: powershell
-        run: |
-          Get-Module -Name 'Pester' -ListAvailable | Sort-Object -Property 'Version' -Descending | Select-Object -First 1 | Import-Module
-          $pesterConfig = Get-Content .\tests\PesterPreference.ps1 -Raw | Invoke-Expression
+        run: ./.github/scripts/Run-Pester.ps1
 
-          # Create container data based on event type
-          $containerData = @{}
-
-          if ('${{ steps.detect.outputs.IS_PR }}' -eq 'true') {
-            # PR event - pass PR data only
-            $containerData.IsPr = $true
-            $containerData.PrId = ${{ steps.detect.outputs.PR_ID }}
-            Write-Host "Running tests for PR #$($containerData.PrId)"
-          } else {
-            # Push event - pass branch data only
-            $containerData.Branch = '${{ steps.detect.outputs.BRANCH }}'
-            Write-Host "Running tests for branch: $($containerData.Branch)"
-          }
-
-          # Create and run the container
-          $container = New-PesterContainer -Path '.\tests' -Data $containerData
-          Invoke-Pester -CI -Output Detailed -Container $container
+      - name: Run Pester in PowerShell 7
+        if: matrix.shell == 'pwsh'
+        shell: pwsh
+        run: ./.github/scripts/Run-Pester.ps1
 
       - name: Upload test report
-        uses: actions/upload-artifact@v7
-        if: success() || failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
-          name: Pester-Results
+          name: Pester-Results-${{ matrix.shell }}
           path: testResults.xml
+          if-no-files-found: error
+
+  test:
+    if: always()
+    needs: matrix
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require both test runs to pass
+        shell: bash
+        env:
+          MATRIX_RESULT: ${{ needs.matrix.result }}
+        run: |
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo "Pester matrix result: $MATRIX_RESULT" >&2
+            exit 1
+          fi
+
+  smoke:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Smoke-test published releases
+        shell: pwsh
+        run: ./.github/scripts/Run-Pester.ps1 -Smoke
