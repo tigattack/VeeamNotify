@@ -332,8 +332,12 @@ $powershellExe = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe'
 $powershellExePath = Join-Path -Path $PSHOME -ChildPath $powershellExe
 $bootstrapPath = Join-Path -Path $InstallParentPath -ChildPath 'VeeamNotify\Bootstrap.ps1'
 
-# Get all supported jobs
-$backupJobs = @(Get-SupportedVeeamJob)
+try {
+	$backupJobs = @(Get-SupportedVeeamJob)
+}
+catch {
+	DeploymentError
+}
 
 # Make sure we found some jobs
 if ($backupJobs.Count -eq 0) {

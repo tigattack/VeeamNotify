@@ -124,7 +124,8 @@ Describe 'VeeamNotify post-job configuration' {
 
 		It 'leaves <Scenario> Agent hooks untouched in All mode' -ForEach @(
 			@{ Scenario = 'current'; Enabled = $true }
-			@{ Scenario = 'unrelated'; Enabled = $false }
+			@{ Scenario = 'disabled unrelated'; Enabled = $false }
+			@{ Scenario = 'enabled unrelated'; Enabled = $true }
 		) {
 			$agentJob.ScriptOptions.PostScriptEnabled = $Enabled
 			$agentJob.ScriptOptions.PostCommand = if ($Scenario -eq 'current') { $newCommand } else { 'C:\Scripts\Custom.cmd' }
@@ -134,6 +135,35 @@ Describe 'VeeamNotify post-job configuration' {
 			Should -Invoke -CommandName Set-VBRJobScriptOptions -Times 0 -Exactly
 			Should -Invoke -CommandName Set-VBRComputerBackupJob -Times 0 -Exactly
 			Should -Invoke -CommandName Set-VBRJobOptions -Times 0 -Exactly
+		}
+
+		It '<Scenario> an interactive overwrite of an unrelated Agent hook' -ForEach @(
+			@{ Scenario = 'Declines'; Choice = 1; Writes = 0 }
+			@{ Scenario = 'Confirms'; Choice = 0; Writes = 1 }
+		) {
+			$agentJob.ScriptOptions.PostScriptEnabled = $true
+			$agentJob.ScriptOptions.PostCommand = 'C:\Scripts\Custom.cmd'
+			Mock Show-Prompt { $Choice }
+
+			Set-BackupJobPostScript -Job $agentJob -PowerShellExePath $powerShellExePath -BootstrapPath $bootstrapPath
+
+			Should -Invoke -CommandName Show-Prompt -Times 1 -Exactly -ParameterFilter {
+				$Title -eq 'Overwrite Job Configuration' -and $DefaultOption -eq 1
+			}
+			Should -Invoke -CommandName Set-VBRJobScriptOptions -Times $Writes -Exactly
+			Should -Invoke -CommandName Set-VBRComputerBackupJob -Times $Writes -Exactly
+		}
+
+		It 'routes an Agent script-options failure to DeploymentError without updating the job' {
+			Mock Set-VBRJobScriptOptions { throw 'Cannot set Agent script options' }
+			Mock DeploymentError { throw 'DeploymentError invoked' }
+
+			{
+				Set-BackupJobPostScript -Job $agentJob -PowerShellExePath $powerShellExePath -BootstrapPath $bootstrapPath -AskBeforeConfiguring $false
+			} | Should -Throw -ExpectedMessage 'DeploymentError invoked'
+
+			Should -Invoke -CommandName Set-VBRJobScriptOptions -Times 1 -Exactly
+			Should -Invoke -CommandName Set-VBRComputerBackupJob -Times 0 -Exactly
 		}
 	}
 
@@ -157,5 +187,20 @@ Describe 'VeeamNotify post-job configuration' {
 		$jobs.Name | Should -Contain 'Replica'
 		$jobs.Name | Should -Contain 'Server Agent'
 		Should -Invoke -CommandName Get-VBRComputerBackupJob -Times 1 -Exactly -ParameterFilter { $Mode -eq 'ManagedByBackupServer' }
+	}
+
+	It 'routes job discovery failure to DeploymentError' {
+		$discovery = $ast.EndBlock.Statements | Where-Object {
+			$_ -is [System.Management.Automation.Language.TryStatementAst] -and
+			$_.Body.Extent.Text -match '\$backupJobs\s*=\s*@\(Get-SupportedVeeamJob\)'
+		}
+		@($discovery).Count | Should -Be 1
+
+		Mock Get-VBRJob {}
+		Mock Get-VBRComputerBackupJob { throw 'Cannot discover Agent jobs' }
+		Mock DeploymentError { throw 'DeploymentError invoked' }
+
+		{ & ([scriptblock]::Create($discovery.Extent.Text)) } | Should -Throw -ExpectedMessage 'DeploymentError invoked'
+		Should -Invoke -CommandName Get-VBRComputerBackupJob -Times 1 -Exactly
 	}
 }
