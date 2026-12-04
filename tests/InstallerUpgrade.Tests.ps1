@@ -100,10 +100,31 @@ Describe 'Installer upgrade' -Skip:([Environment]::OSVersion.Platform -ne 'Win32
 		catch { $failure = $_ }
 
 		$failure.Exception.Message | Should -BeLike '*Failed schema rule Enum at $.services.http.method.*'
+		$failure.Exception.Message | Should -Not -Match '\.\.\.and \d+ more'
 		($output + [string]$failure | Out-String) | Should -Not -Match ([regex]::Escape($secret))
 		Get-Content -LiteralPath $versionFile | Should -BeExactly $oldVersion
 		(Get-FileHash -LiteralPath $config).Hash | Should -BeExactly $originalHash
 		@(Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.backup-*').Count | Should -Be 1
+	}
+
+	It 'shows five schema hints and counts the rest' {
+		$invalid = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+		foreach ($service in $invalid.services.PSObject.Properties) {
+			$service.Value.enabled = 'not a boolean'
+		}
+		$invalid.logging.enabled = 'not a boolean'
+		$invalid.update.notify = 'not a boolean'
+		$invalid | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $config
+
+		$failure = $null
+		try { & $installer -Upgrade -Version $newVersion -InstallParentPath $installParent }
+		catch { $failure = $_ }
+
+		$message = $failure.Exception.Message
+		[regex]::Matches($message, '(?m)^Failed schema rule Type at \$\.services\.\w+\.enabled\.$').Count | Should -Be 5
+		$message | Should -Match '(?m)^\.\.\.and 2 more\.$'
+		$message | Should -Not -Match 'not a boolean'
+		Get-Content -LiteralPath $versionFile | Should -BeExactly $oldVersion
 	}
 
 	It 'restores the live tree when the second directory move fails' {
