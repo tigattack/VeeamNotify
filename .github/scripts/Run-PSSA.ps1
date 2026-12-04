@@ -9,7 +9,8 @@ $casingSettings = @{
 	IncludeRules = @('PSUseCorrectCasing')
 	Rules = @{ PSUseCorrectCasing = $settings.Rules.PSUseCorrectCasing }
 }
-# Run casing through the formatter to avoid PSScriptAnalyzer#1708.
+# Invoke-ScriptAnalyzer can crash while checking casing: https://github.com/PowerShell/PSScriptAnalyzer/issues/1708
+# Remove this workaround once https://github.com/PowerShell/PSScriptAnalyzer/pull/2206 ships in the pinned version and hosted lint passes with the rule enabled.
 $settings.Rules.PSUseCorrectCasing = @{ Enable = $false }
 
 foreach ($file in $Files) {
