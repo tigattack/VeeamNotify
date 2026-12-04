@@ -4,11 +4,24 @@ param (
 
 $ErrorActionPreference = 'Stop'
 $failed = $false
+$settings = Import-PowerShellDataFile "$PSScriptRoot/pssa-settings.psd1"
+$casingSettings = @{
+	IncludeRules = @('PSUseCorrectCasing')
+	Rules = @{ PSUseCorrectCasing = $settings.Rules.PSUseCorrectCasing }
+}
+# Run casing through the formatter to avoid PSScriptAnalyzer#1708.
+$settings.Rules.PSUseCorrectCasing = @{ Enable = $false }
 
 foreach ($file in $Files) {
 	$path = Resolve-Path -LiteralPath $file -Relative
 	$annotationPath = $path.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A').Replace(':', '%3A').Replace(',', '%2C')
-	foreach ($issue in (Invoke-ScriptAnalyzer -Path $file -Settings "$PSScriptRoot/pssa-settings.psd1")) {
+	$source = Get-Content -LiteralPath $file -Raw
+	if ($source -and (Invoke-Formatter -ScriptDefinition $source -Settings $casingSettings) -cne $source) {
+		Write-Output "::error file=${annotationPath}::PowerShell command or parameter casing differs from Invoke-Formatter."
+		$failed = $true
+	}
+
+	foreach ($issue in (Invoke-ScriptAnalyzer -Path $file -Settings $settings)) {
 		# The hosted lint runner does not have the Veeam assemblies.
 		if ($issue.Severity -eq 'Information' -and $issue.RuleName -eq 'TypeNotFound' -and
 			$issue.ScriptName -eq 'VBRSessionInfo.psm1' -and $issue.Message -like "*'Veeam.Backup.Core.CBackupSession'*") {
