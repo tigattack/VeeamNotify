@@ -795,11 +795,14 @@ $project = 'VeeamNotify'
 $ErrorActionPreference = 'Stop'
 
 Write-Host -ForegroundColor Green @'
-#######################################
-#                                     #
-#        VeeamNotify Installer        #
-#                                     #
-#######################################
+__     __                        _   _       _   _  __
+\ \   / /__  ___  __ _ _ __ ___ | \ | | ___ | |_(_)/ _|_   _
+ \ \ / / _ \/ _ \/ _` | '_ ` _ \|  \| |/ _ \| __| | |_| | | |
+  \ V /  __/  __/ (_| | | | | | | |\  | (_) | |_| |  _| |_| |
+   \_/ \___|\___|\__,_|_| |_| |_|_| \_|\___/ \__|_|_|  \__, |
+                                                       |___/
+
+VeeamNotify Installer
 '@
 
 # Validate prerequisites
