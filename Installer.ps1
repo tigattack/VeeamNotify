@@ -21,6 +21,8 @@
 	Switch for noninteractive installation. No prompts to choose versions or configurations will appear when specified, and one of the above parameters must also be specified.
 	.PARAMETER InstallParentPath
 	Path to VeeamNotify destination directory. Default: 'C:\VeeamScripts'
+	.PARAMETER Upgrade
+	On Windows, upgrade an existing installation from a published release (default: latest stable). Keep the current configuration and retain the old installation, including logs, as a backup. Do not deploy Veeam hooks. Run between Veeam jobs.
 	.INPUTS
 	None
 	.OUTPUTS
@@ -70,7 +72,12 @@ param(
 	[Parameter(ParameterSetName = 'Release', Position = 2)]
 	[Parameter(ParameterSetName = 'Branch', Position = 2)]
 	[Parameter(ParameterSetName = 'PullRequest', Position = 2)]
-	[Switch]$NonInteractive
+	[Switch]$NonInteractive,
+
+	[Parameter(ParameterSetName = 'None')]
+	[Parameter(ParameterSetName = 'Version')]
+	[Parameter(ParameterSetName = 'Release')]
+	[Switch]$Upgrade
 )
 
 #region Functions
@@ -88,14 +95,24 @@ function Test-InstallationPrerequisites {
 		[string]$Version,
 
 		[Parameter()]
-		[string]$Latest
+		[string]$Latest,
+
+		[switch]$Upgrade
 	)
 
 	# Check if this project is already installed and if so, exit
-	if (Test-Path "$InstallPath\$Project\resources\version.txt") {
+	if ($Upgrade) {
+		$livePath = Join-Path $InstallPath $Project
+		foreach ($file in 'resources/version.txt', 'config/conf.json') {
+			$requiredPath = Join-Path $livePath $file
+			if (-not (Test-Path -LiteralPath $requiredPath -PathType Leaf)) {
+				throw "Cannot upgrade: '$requiredPath' is missing. Specify the parent of an existing installation with -InstallParentPath and ensure it has a configuration file."
+			}
+		}
+	}
+	elseif (Test-Path "$InstallPath\$Project\resources\version.txt") {
 		$installedVersion = (Get-Content -Raw "$InstallPath\$Project\resources\version.txt").Trim()
-		Write-Host -ForegroundColor Yellow "`n$Project $installedVersion is already installed. This script cannot update an existing installation."
-		Write-Host -ForegroundColor Yellow "Please manually update or delete/rename the existing installation and retry.`n`n"
+		Write-Host -ForegroundColor Yellow "`n$Project $installedVersion is already installed. Use -Upgrade to upgrade it.`n"
 		return $false
 	}
 	elseif ((Test-Path "$InstallPath\$Project") -and (Get-ChildItem "$InstallPath\$Project").Count -gt 0) {
@@ -125,13 +142,17 @@ function Get-GitHubReleaseInfo {
 	[OutputType([hashtable])]
 	param (
 		[Parameter(Mandatory)]
-		[string]$Project
+		[string]$Project,
+
+		[switch]$Upgrade
 	)
 
 	[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 	try {
 		$releases = Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/releases" -Method Get
-		$branches = (Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/branches" -Method Get).name
+		$branches = if (-not $Upgrade) {
+			(Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/branches" -Method Get).name
+		}
 
 		# Parse latest release and latest prerelease
 		$latestPrerelease = $null
@@ -212,7 +233,9 @@ function Get-InstallationSource {
 		[switch]$NonInteractive,
 
 		[Parameter(Mandatory)]
-		[hashtable]$GitHubInfo
+		[hashtable]$GitHubInfo,
+
+		[switch]$Upgrade
 	)
 
 	$releases = $GitHubInfo.Releases
@@ -377,12 +400,15 @@ function Get-InstallationSource {
 		}
 
 		if (($Latest -or $releasePrompt) -and (-not $releaseName)) {
+			if ($Upgrade) { throw 'No published release of the requested type is available.' }
 			Write-Warning 'A release of the specified type could not found.'
 			exit
 		}
 
 		# Define download URL
-		$releases = Invoke-RestMethod "https://api.github.com/repos/tigattack/$Project/releases"
+		if (-not $Upgrade) {
+			$releases = Invoke-RestMethod "https://api.github.com/repos/tigattack/$Project/releases"
+		}
 		foreach ($i in $releases) {
 			if ($i.tag_name -eq $releaseName) {
 				$downloadUrl = $i.assets[0].browser_download_url
@@ -391,6 +417,7 @@ function Get-InstallationSource {
 		}
 
 		if (-not $downloadUrl) {
+			if ($Upgrade) { throw "No download URL found for release '$releaseName'." }
 			Write-Warning "No download URL found for release '$releaseName'."
 			exit
 		}
@@ -427,10 +454,12 @@ function Install-DownloadedProject {
 		[string]$OutFile,
 
 		[Parameter(Mandatory)]
-		[string]$ReleaseName
+		[string]$ReleaseName,
+
+		[switch]$Upgrade
 	)
 
-	$tempDir = [System.IO.Path]::GetTempPath()
+	$tempDir = if ($Upgrade) { $InstallParentPath } else { [System.IO.Path]::GetTempPath() }
 	$downloadPath = Join-Path -Path $tempDir -ChildPath "${OutFile}.zip"
 
 	# Download parameters
@@ -457,19 +486,23 @@ function Install-DownloadedProject {
 
 	# Unblock downloaded ZIP
 	Write-Host 'Unblocking ZIP...'
-	Unblock-File -Path $downloadPath -ErrorAction Continue
+	$unblockErrorAction = if ($Upgrade) { 'Stop' } else { 'Continue' }
+	Unblock-File -LiteralPath $downloadPath -ErrorAction $unblockErrorAction
 
 	# Extract release to destination path
 	Write-Host "Extracting files to '$InstallParentPath'..."
-	Expand-Archive -Path $downloadPath -DestinationPath "$InstallParentPath" -Force
+	Expand-Archive -LiteralPath $downloadPath -DestinationPath "$InstallParentPath" -Force
 
 	# Rename destination and tidy up
 	Write-Host 'Renaming directory and removing download artefact...'
 
 	$destinationPath = Join-Path -Path $InstallParentPath -ChildPath $OutFile
 
-	if (Test-Path $destinationPath) {
-		Rename-Item -Path $destinationPath -NewName "$Project"
+	if (Test-Path -LiteralPath $destinationPath -PathType Container) {
+		Rename-Item -LiteralPath $destinationPath -NewName "$Project"
+	}
+	elseif ($Upgrade) {
+		throw "Release '$ReleaseName' does not contain the expected '$OutFile' directory."
 	}
 	else {
 		# Necessary to handle branch downloads, which come as a ZIP containing a directory named similarly to "tigattack-VeeamNotify-2100906".
@@ -483,7 +516,7 @@ function Install-DownloadedProject {
 
 	# Unblock PS and DLL files in installation directory
 	Write-Host 'Unblocking executable files in installation directory...'
-	$srcFiles = Get-ChildItem -Path "$InstallParentPath\$Project" -Recurse | Where-Object {
+	$srcFiles = Get-ChildItem -LiteralPath "$InstallParentPath\$Project" -Recurse | Where-Object {
 		$_.Name -match '\.(ps\w*|dll)$'
 	}
 
@@ -491,12 +524,127 @@ function Install-DownloadedProject {
 		$srcFiles | Unblock-File
 	}
 	catch {
+		if ($Upgrade) { throw }
 		Write-Warning 'Failed to unblock downloaded files. You will need to run the following command manually once installation is complete:'
 		Write-Host "gci $InstallParentPath -Recurse | ?{$_.Name -match '\.(ps\w*|dll)$'} | Unblock-File"
 	}
 
 	# Clean up temp files
-	Remove-Item -Path $downloadPath
+	Remove-Item -LiteralPath $downloadPath
+}
+
+function Install-ProjectUpgrade {
+	param (
+		[string]$Project,
+		[string]$InstallParentPath,
+		[hashtable]$DownloadProperties
+	)
+
+	$parent = (Get-Item -LiteralPath $InstallParentPath).FullName
+	$livePath = Join-Path $parent $Project
+	$id = [guid]::NewGuid().ToString('N')
+	$stageName = "$Project.stage-$id"
+	$backupName = "$Project.backup-$id"
+	$stageParent = Join-Path $parent $stageName
+	$backupPath = Join-Path $parent $backupName
+	$null = New-Item -Path $parent -Name $stageName -ItemType Directory
+	try {
+		Install-DownloadedProject -Project $Project -InstallParentPath $stageParent @DownloadProperties -Upgrade
+		$stagedPath = Join-Path $stageParent $Project
+		foreach ($file in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt', 'resources/JsonValidator.psm1', 'config/schema.json', 'config/conf.example.json') {
+			if (-not (Test-Path -LiteralPath (Join-Path $stagedPath $file) -PathType Leaf)) {
+				throw "Staged release is missing '$file'. Download a complete release and retry; the existing installation is unchanged."
+			}
+		}
+		$stagedVersion = (Get-Content -LiteralPath (Join-Path $stagedPath 'resources/version.txt') -Raw).Trim()
+		if ($stagedVersion -ne $DownloadProperties.ReleaseName) {
+			throw "Staged version '$stagedVersion' does not match release '$($DownloadProperties.ReleaseName)'. The existing installation is unchanged."
+		}
+
+		$configPath = Join-Path $livePath 'config/conf.json'
+		$stagedConfig = Join-Path $stagedPath 'config/conf.json'
+		$schemaPath = Join-Path $stagedPath 'config/schema.json'
+		$examplePath = Join-Path $stagedPath 'config/conf.example.json'
+		[IO.File]::Delete($stagedConfig)
+		[IO.File]::Open($stagedConfig, [IO.FileMode]::CreateNew).Dispose()
+		# Copy security onto an empty file so no secret bytes are exposed before the DACL applies.
+		$PSNativeCommandUseErrorActionPreference = $false
+		$robocopy = Join-Path $env:SystemRoot 'System32/robocopy.exe'
+		& $robocopy (Split-Path -LiteralPath $configPath) (Split-Path -LiteralPath $stagedConfig) 'conf.json' /COPY:SO /SECFIX /IS /IT /R:0 /W:0 | Out-Null
+		if ($LASTEXITCODE -ge 8 -or -not ($LASTEXITCODE -band 1)) {
+			throw "Could not copy Windows permissions for '$configPath' (robocopy exit code $LASTEXITCODE). The existing installation is unchanged."
+		}
+		$stagedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
+		if (-not $stagedAcl.AreAccessRulesProtected) {
+			# Keep copied inherited entries effective when the staged file moves.
+			$stagedAcl.SetAccessRuleProtection($true, $true)
+			Set-Acl -LiteralPath $stagedConfig -AclObject $stagedAcl -ErrorAction Stop
+		}
+		$ownerType = [Security.Principal.SecurityIdentifier]
+		$sourceOwner = (Get-Acl -LiteralPath $configPath -ErrorAction Stop).GetOwner($ownerType)
+		$appliedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
+		if (-not $appliedAcl.AreAccessRulesProtected -or $appliedAcl.GetOwner($ownerType) -ne $sourceOwner -or
+			(Get-Item -LiteralPath $stagedConfig -ErrorAction Stop).Length -ne 0) {
+			throw "Could not reproduce Windows permissions for '$configPath'. The existing installation is unchanged."
+		}
+		$source = [IO.File]::OpenRead($configPath)
+		try {
+			$destination = [IO.File]::Open($stagedConfig, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+			try { $source.CopyTo($destination) }
+			finally { $destination.Dispose() }
+		}
+		finally { $source.Dispose() }
+
+		$validatorPath = Join-Path $stagedPath 'resources/JsonValidator.psm1'
+		# The child shell releases the validator DLLs before the staged directory moves.
+		$validate = @'
+$ErrorActionPreference = 'Stop'
+try {{
+	Import-Module -Name '{0}'
+	$example = JsonValidator\Test-JsonValid -JsonPath '{3}' -SchemaPath '{2}'
+	if ($example.IsValid -ne $true) {{ exit 1 }}
+	$result = JsonValidator\Test-JsonValid -JsonPath '{1}' -SchemaPath '{2}'
+	if ($result.IsValid -eq $true) {{ exit 0 }}
+	exit 2
+}}
+catch {{ exit 1 }}
+'@
+		$validate = $validate -f $validatorPath.Replace("'", "''"), $stagedConfig.Replace("'", "''"), $schemaPath.Replace("'", "''"), $examplePath.Replace("'", "''")
+		$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($validate))
+		$shellPath = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+			Join-Path $PSHOME 'powershell.exe'
+		}
+		else {
+			Join-Path $PSHOME 'pwsh.exe'
+		}
+		& $shellPath -NoProfile -NonInteractive -EncodedCommand $encoded | Out-Null
+		if ($LASTEXITCODE -eq 2) {
+			# Validator messages can include values from the configuration.
+			throw "Configuration '$configPath' is incompatible with release '$stagedVersion'. Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
+		}
+		if ($LASTEXITCODE -ne 0) {
+			throw "Could not validate the configuration against release '$stagedVersion'. Check that the release includes its validator dependencies and that its example config validates against its schema. The existing installation is unchanged."
+		}
+
+		Rename-Item -LiteralPath $livePath -NewName $backupName -ErrorAction Stop
+		try {
+			[IO.Directory]::Move($stagedPath, $livePath)
+		}
+		catch {
+			$swapError = $_
+			try {
+				Rename-Item -LiteralPath $backupPath -NewName $Project -ErrorAction Stop
+			}
+			catch {
+				throw "Upgrade and automatic rollback failed. Restore '$backupPath' to '$livePath' manually before running jobs. Swap error: $swapError. Rollback error: $_"
+			}
+			throw "Upgrade failed; the original installation was restored at '$livePath'. Swap error: $swapError"
+		}
+		Write-Host "Upgrade complete. Previous installation and its logs retained at '$backupPath'."
+	}
+	finally {
+		Remove-Item -LiteralPath $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+	}
 }
 
 function Set-ProjectConfiguration {
@@ -806,14 +954,20 @@ VeeamNotify Installer
 '@
 
 # Validate prerequisites
-$validPrereqs = Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Version $Version -Latest $Latest
+$validPrereqs = Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Version $Version -Latest $Latest -Upgrade:$Upgrade
 if (-not $validPrereqs) { exit 1 }
+if ($Upgrade -and -not $Version -and -not $Latest) { $Latest = 'Release' }
 
 # Get GitHub release info
-$gitHubInfo = Get-GitHubReleaseInfo -Project $project
+$gitHubInfo = Get-GitHubReleaseInfo -Project $project -Upgrade:$Upgrade
 
 # Determine what to download and install
-$downloadProperties = Get-InstallationSource -Project $project -Version $Version -Latest $Latest -Branch $Branch -PullRequest $PullRequest -NonInteractive:$NonInteractive -GitHubInfo $gitHubInfo
+$downloadProperties = Get-InstallationSource -Project $project -Version $Version -Latest $Latest -Branch $Branch -PullRequest $PullRequest -NonInteractive:$NonInteractive -GitHubInfo $gitHubInfo -Upgrade:$Upgrade
+
+if ($Upgrade) {
+	Install-ProjectUpgrade -Project $project -InstallParentPath $InstallParentPath -DownloadProperties $downloadProperties
+	exit 0
+}
 
 # Download and install the project
 Install-DownloadedProject -Project $project `
