@@ -7,7 +7,7 @@ Describe 'Installer published releases' {
 		@{ Source = 'v1.1.1'; SourceParams = @{ Version = 'v1.1.1' } }
 		@{ Source = 'the latest stable release'; SourceParams = @{ Latest = 'Release' } }
 	) {
-		$installDir = New-Item -Path (Join-Path $TestDrive 'install') -ItemType Directory
+		$installDir = New-Item -Path (Join-Path $TestDrive $Source) -ItemType Directory
 		& $installerPath @SourceParams -InstallParentPath $installDir.FullName -NonInteractive
 		foreach ($file in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt') {
 			Join-Path $installDir.FullName "VeeamNotify/$file" | Should -Exist

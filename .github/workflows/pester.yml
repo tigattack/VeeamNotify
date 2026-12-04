@@ -44,20 +44,21 @@ jobs:
   test:
     if: always()
     needs: matrix
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - name: Require both test runs to pass
-        shell: pwsh
+        shell: bash
         env:
           MATRIX_RESULT: ${{ needs.matrix.result }}
         run: |
-          if ($env:MATRIX_RESULT -ne 'success') {
-            throw "Pester matrix result: $env:MATRIX_RESULT"
-          }
+          if [[ "$MATRIX_RESULT" != success ]]; then
+            echo "Pester matrix result: $MATRIX_RESULT" >&2
+            exit 1
+          fi
 
   smoke:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
