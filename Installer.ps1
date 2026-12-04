@@ -701,8 +701,8 @@ function Get-VeeamDeploymentShell {
 				$_.Version.Major
 			}
 		} | Sort-Object -Unique)
-	if ($versions.Count -ne 1 -or $versions[0] -notin 12, 13) {
-		throw 'Could not identify a single supported Veeam PowerShell module version (12 or 13). Verify the Veeam console is installed, or run DeployVeeamConfiguration.ps1 manually in the matching shell.'
+	if ($versions.Count -ne 1 -or $versions[0] -lt 12) {
+		throw 'Could not identify a single supported Veeam PowerShell module version (12 or later). Verify the Veeam console is installed, or run DeployVeeamConfiguration.ps1 manually in the matching shell.'
 	}
 
 	if ($versions[0] -eq 12) {

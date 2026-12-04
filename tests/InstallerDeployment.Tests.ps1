@@ -37,8 +37,11 @@ Describe 'Installer deployment shell selection' {
 		Should -Invoke Get-Command -Times 0 -Exactly -ParameterFilter { $Name -eq 'pwsh.exe' }
 	}
 
-	It 'selects the first PowerShell 7 application on PATH for VBR 13' {
-		Mock Get-Module { [pscustomobject]@{ Version = [version]'13.0' } } -ParameterFilter { $ListAvailable -and $Name -eq 'Veeam.Backup.PowerShell' }
+	It 'selects the first PowerShell 7 application on PATH for VBR <Version>' -ForEach @(
+		@{ Version = '13.0' }
+		@{ Version = '14.0' }
+	) {
+		Mock Get-Module { [pscustomobject]@{ Version = [version]$Version } } -ParameterFilter { $ListAvailable -and $Name -eq 'Veeam.Backup.PowerShell' }
 		$expected = Join-Path $TestDrive 'custom/pwsh.exe'
 		$null = New-Item -Path $expected -ItemType File -Force
 		Mock Get-Command {
@@ -70,7 +73,7 @@ Describe 'Installer deployment shell selection' {
 	It 'rejects <Scenario> module metadata' -ForEach @(
 		@{ Scenario = 'missing'; Versions = @() }
 		@{ Scenario = 'ambiguous'; Versions = @('12.0', '13.0') }
-		@{ Scenario = 'unsupported'; Versions = @('14.0') }
+		@{ Scenario = 'unsupported'; Versions = @('11.0') }
 	) {
 		Mock Get-Module {
 			foreach ($version in $Versions) {
