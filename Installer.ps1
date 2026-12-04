@@ -600,11 +600,31 @@ function Install-ProjectUpgrade {
 		$validate = @'
 $ErrorActionPreference = 'Stop'
 try {{
-	Import-Module -Name '{0}'
-	$example = JsonValidator\Test-JsonValid -JsonPath '{3}' -SchemaPath '{2}'
+	Import-Module -Name '{0}' *> $null
+	$example = JsonValidator\Test-JsonValid -JsonPath '{3}' -SchemaPath '{2}' 3>$null 4>$null 5>$null 6>$null
 	if ($example.IsValid -ne $true) {{ exit 1 }}
-	$result = JsonValidator\Test-JsonValid -JsonPath '{1}' -SchemaPath '{2}'
+	$result = JsonValidator\Test-JsonValid -JsonPath '{1}' -SchemaPath '{2}' 3>$null 4>$null 5>$null 6>$null
 	if ($result.IsValid -eq $true) {{ exit 0 }}
+	try {{
+		$schema = [Newtonsoft.Json.Schema.JSchema]::Parse([IO.File]::ReadAllText('{2}'))
+		$json = [Newtonsoft.Json.Linq.JToken]::Parse([IO.File]::ReadAllText('{1}'))
+		$errors = [System.Collections.Generic.List[Newtonsoft.Json.Schema.ValidationError]]::new()
+		if (-not [Newtonsoft.Json.Schema.SchemaExtensions]::IsValid($json, $schema, [ref]$errors)) {{
+			$errorDetail = $errors[0]
+			$fieldPath = '$'
+			if ($errorDetail.Path) {{
+				# shortcut: only simple object paths, extend the schema walk if a release needs array or quoted keys.
+				foreach ($name in $errorDetail.Path.Split('.')) {{
+					if ($name -cnotmatch '\A[A-Za-z_][A-Za-z0-9_]*\z' -or $schema.Properties.Keys -cnotcontains $name) {{ exit 2 }}
+					$schema = $schema.Properties[$name]
+					$fieldPath += ".$name"
+				}}
+			}}
+			$rule = [Enum]::GetName([Newtonsoft.Json.Schema.ErrorType], $errorDetail.ErrorType)
+			if ($rule) {{ "Failed schema rule $rule at $fieldPath." }}
+		}}
+	}}
+	catch {{ }}
 	exit 2
 }}
 catch {{ exit 1 }}
@@ -617,10 +637,11 @@ catch {{ exit 1 }}
 		else {
 			Join-Path $PSHOME 'pwsh.exe'
 		}
-		& $shellPath -NoProfile -NonInteractive -EncodedCommand $encoded | Out-Null
+		$validationOutput = & $shellPath -NoProfile -NonInteractive -EncodedCommand $encoded
 		if ($LASTEXITCODE -eq 2) {
-			# Validator messages can include values from the configuration.
-			throw "Configuration '$configPath' is incompatible with release '$stagedVersion'. Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
+			$detail = @($validationOutput) -cmatch '\AFailed schema rule [A-Za-z]+ at \$([.][A-Za-z_][A-Za-z0-9_]*)*[.]\z' | Select-Object -First 1
+			if ($detail) { $detail += ' ' }
+			throw "Configuration '$configPath' is incompatible with release '$stagedVersion'. ${detail}Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
 		}
 		if ($LASTEXITCODE -ne 0) {
 			throw "Could not validate the configuration against release '$stagedVersion'. Check that the release includes its validator dependencies and that its example config validates against its schema. The existing installation is unchanged."

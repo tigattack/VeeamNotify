@@ -88,6 +88,24 @@ Describe 'Installer upgrade' -Skip:([Environment]::OSVersion.Platform -ne 'Win32
 		@(Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.backup-*').Count | Should -Be 1
 	}
 
+	It 'reports the schema field and rule without exposing the invalid value' {
+		$secret = 'sentinel-secret-http-method'
+		$invalid = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
+		$invalid.services.http.method = $secret
+		$invalid | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $config
+		$originalHash = (Get-FileHash -LiteralPath $config).Hash
+
+		$failure = $null
+		$output = try { & $installer -Upgrade -Version $newVersion -InstallParentPath $installParent *>&1 }
+		catch { $failure = $_ }
+
+		$failure.Exception.Message | Should -BeLike '*Failed schema rule Enum at $.services.http.method.*'
+		($output + [string]$failure | Out-String) | Should -Not -Match ([regex]::Escape($secret))
+		Get-Content -LiteralPath $versionFile | Should -BeExactly $oldVersion
+		(Get-FileHash -LiteralPath $config).Hash | Should -BeExactly $originalHash
+		@(Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.backup-*').Count | Should -Be 1
+	}
+
 	It 'restores the live tree when the second directory move fails' {
 		$originalHash = (Get-FileHash -LiteralPath $config).Hash
 		Mock Rename-Item {
