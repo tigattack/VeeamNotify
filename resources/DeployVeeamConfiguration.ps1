@@ -37,25 +37,57 @@ function DeploymentError {
 	exit 1
 }
 
-function Set-VeeamJobOptions {
+function Get-VeeamJobPostScript {
+	param([Parameter(Mandatory)]$Job)
+
+	if ($Job.Mode -eq 'ManagedByBackupServer') {
+		return @{
+			Enabled = $Job.ScriptOptions.PostScriptEnabled
+			Command = $Job.ScriptOptions.PostCommand
+		}
+	}
+
+	$options = $Job.GetOptions().JobScriptCommand
+	return @{
+		Enabled = $options.PostScriptEnabled
+		Command = $options.PostScriptCommandLine
+	}
+}
+
+function Set-VeeamJobPostScript {
 	param(
 		[Parameter(Mandatory)]$Job,
-		[Parameter(Mandatory)]$Options
+		[Parameter(Mandatory)][string]$Command
 	)
 
-	try {
-		# Agent jobs require their own cmdlet
-		if ($Job.JobType -eq 'EpAgentBackup') {
-			Set-VBRComputerBackupJob -Job $Job -ScriptOptions $Options.JobScriptCommand | Out-Null
-		}
-		else {
-			# For 'regular' (e.g. backup, replica) jobs
-			Set-VBRJobOptions -Job $Job -Options $Options | Out-Null
-		}
+	if ($Job.Mode -eq 'ManagedByBackupServer') {
+		$options = Set-VBRJobScriptOptions -JobScriptOptions $Job.ScriptOptions -PostScriptEnabled -PostCommand $Command -ErrorAction Stop
+		Set-VBRComputerBackupJob -Job $Job -ScriptOptions $options -ErrorAction Stop | Out-Null
 	}
-	catch {
-		DeploymentError
+	else {
+		$options = $Job.GetOptions()
+		$options.JobScriptCommand.PostScriptEnabled = $true
+		$options.JobScriptCommand.PostScriptCommandLine = $Command
+		Set-VBRJobOptions -Job $Job -Options $options -ErrorAction Stop | Out-Null
 	}
+}
+
+function Get-SupportedVeeamJob {
+	$jobs = @(
+		Get-VBRJob -WarningAction SilentlyContinue -ErrorAction Stop | Where-Object { $_.JobType -in 'Backup', 'Replica' }
+		Get-VBRComputerBackupJob -Mode ManagedByBackupServer -ErrorAction Stop
+	)
+	$jobs | Sort-Object -Property Name, Type
+}
+
+function Get-VeeamJobTypeLabel {
+	param($Job)
+
+	if ($Job.Mode -eq 'ManagedByBackupServer') {
+		return 'Agent'
+	}
+
+	return $Job.TypeToString
 }
 
 function New-PromptChoice {
@@ -126,9 +158,7 @@ function Update-ExistingPostScript {
 			# Check to see if the script has even changed
 			if ($CurrentPostScriptCmd -ne $NewPostScriptCmd) {
 				# Script is not the same. Update the script command line.
-				$jobOptions = $Job.GetOptions()
-				$jobOptions.JobScriptCommand.PostScriptCommandLine = $NewPostScriptCmd
-				Set-VeeamJobOptions -Job $Job -Options $jobOptions
+				Set-VeeamJobPostScript -Job $Job -Command $NewPostScriptCmd
 
 				Write-StatusMessage -JobName $Job.Name -Message 'Updated post-job script:'
 				Write-StatusMessage -Message "Old: $CurrentPostScriptCmd"
@@ -159,7 +189,7 @@ function Enable-PostScript {
 		$setNewOptions = @($setNewYes, $setNewNo)
 
 		$setNewMessage = 'Do you wish to receive notifications for this job?'
-		$setNewResult = Show-Prompt -Title "Configure Job: $($Job.Name.ToString()) ($($Job.TypeToString))" -Message $setNewMessage -Choices $setNewOptions
+		$setNewResult = Show-Prompt -Title "Configure Job: $($Job.Name) ($(Get-VeeamJobTypeLabel -Job $Job))" -Message $setNewMessage -Choices $setNewOptions
 
 		switch ($setNewResult) {
 			0 { $shouldEnable = $true }
@@ -175,11 +205,7 @@ function Enable-PostScript {
 
 	if ($shouldEnable) {
 		try {
-			# Sets post-job script to Enabled and sets the command line to full command including path.
-			$jobOptions = $Job.GetOptions()
-			$jobOptions.JobScriptCommand.PostScriptEnabled = $true
-			$jobOptions.JobScriptCommand.PostScriptCommandLine = $NewPostScriptCmd
-			Set-VeeamJobOptions -Job $Job -Options $jobOptions
+			Set-VeeamJobPostScript -Job $Job -Command $NewPostScriptCmd
 
 			Write-StatusMessage -Status 'Success' -JobName $Job.Name -Message 'Job is now configured for VeeamNotify.'
 		}
@@ -199,10 +225,9 @@ function Set-BackupJobPostScript {
 
 	$newPostScriptCmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $PowerShellExePath, $BootstrapPath
 
-	# Get post-job script options for job
-	$jobOptions = $Job.GetOptions()
-	$postScriptEnabled = $jobOptions.JobScriptCommand.PostScriptEnabled
-	$postScriptCmd = $jobOptions.JobScriptCommand.PostScriptCommandLine
+	$postScript = Get-VeeamJobPostScript -Job $Job
+	$postScriptEnabled = $postScript.Enabled
+	$postScriptCmd = $postScript.Command
 
 	if ($postScriptEnabled -and $postScriptCmd -eq $NewPostScriptCmd) {
 		Write-StatusMessage -Status 'Warning' -JobName $Job.Name -Message 'Job is already configured for VeeamNotify; Skipping.'
@@ -232,7 +257,7 @@ function Show-JobSelectionMenu {
 
 	Write-StatusMessage -Message "`nAvailable jobs:"
 	foreach ($job in $Jobs) {
-		Write-StatusMessage -Message "$menuIndex. $($job.Name.ToString()) ($($job.TypeToString))"
+		Write-StatusMessage -Message "$menuIndex. $($job.Name) ($(Get-VeeamJobTypeLabel -Job $job))"
 		$jobMenu.Add($menuIndex, $job)
 		$menuIndex++
 	}
@@ -307,10 +332,12 @@ $powershellExe = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe'
 $powershellExePath = Join-Path -Path $PSHOME -ChildPath $powershellExe
 $bootstrapPath = Join-Path -Path $InstallParentPath -ChildPath 'VeeamNotify\Bootstrap.ps1'
 
-# Get all supported jobs
-$backupJobs = Get-VBRJob -WarningAction SilentlyContinue | Where-Object {
-	$_.JobType -in 'Backup', 'Replica', 'EpAgentBackup'
-} | Sort-Object -Property Name, Type
+try {
+	$backupJobs = @(Get-SupportedVeeamJob)
+}
+catch {
+	DeploymentError
+}
 
 # Make sure we found some jobs
 if ($backupJobs.Count -eq 0) {
@@ -320,7 +347,7 @@ if ($backupJobs.Count -eq 0) {
 }
 else {
 	Write-StatusMessage -Message "Found $($backupJobs.count) supported jobs:"
-	$backupJobs | Format-Table -Property Name, @{Name = 'Type'; Expression = { $_.TypeToString } } -AutoSize
+	$backupJobs | Format-Table -Property Name, @{Name = 'Type'; Expression = { Get-VeeamJobTypeLabel -Job $_ } } -AutoSize
 }
 
 # Query config backup
