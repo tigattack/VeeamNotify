@@ -406,9 +406,6 @@ function Get-InstallationSource {
 		}
 
 		# Define download URL
-		if (-not $Upgrade) {
-			$releases = Invoke-RestMethod "https://api.github.com/repos/tigattack/$Project/releases"
-		}
 		foreach ($i in $releases) {
 			if ($i.tag_name -eq $releaseName) {
 				$downloadUrl = $i.assets[0].browser_download_url
@@ -423,35 +420,23 @@ function Get-InstallationSource {
 		}
 	}
 
-	# Sanitise releaseName for OutFile if installing from branch or pull request
-	if ($Branch -or $PullRequest) {
-		$outFile = "$Project-$($releaseName -replace '[\W]','-')"
-	}
-	else {
-		$outFile = "$Project-$releaseName"
-	}
-
 	return @{
 		ReleaseName = $releaseName
-		OutFile     = $outFile
 		DownloadUrl = $downloadUrl
 	}
 }
 
-function Install-DownloadedProject {
+function Expand-ProjectArchive {
 	[CmdletBinding()]
 	param (
 		[Parameter(Mandatory)]
 		[string]$Project,
 
 		[Parameter(Mandatory)]
-		[string]$InstallParentPath,
+		[string]$Workspace,
 
 		[Parameter(Mandatory)]
 		[string]$DownloadUrl,
-
-		[Parameter(Mandatory)]
-		[string]$OutFile,
 
 		[Parameter(Mandatory)]
 		[string]$ReleaseName,
@@ -459,8 +444,8 @@ function Install-DownloadedProject {
 		[switch]$Upgrade
 	)
 
-	$tempDir = if ($Upgrade) { $InstallParentPath } else { [System.IO.Path]::GetTempPath() }
-	$downloadPath = Join-Path -Path $tempDir -ChildPath "${OutFile}.zip"
+	$downloadPath = Join-Path $Workspace 'download.zip'
+	$extractPath = Join-Path $Workspace 'extracted'
 
 	# Download parameters
 	$DownloadParams = @{
@@ -490,33 +475,22 @@ function Install-DownloadedProject {
 	Unblock-File -LiteralPath $downloadPath -ErrorAction $unblockErrorAction
 
 	# Extract release to destination path
-	Write-Host "Extracting files to '$InstallParentPath'..."
-	Expand-Archive -LiteralPath $downloadPath -DestinationPath "$InstallParentPath" -Force
+	Write-Host "Extracting files to '$extractPath'..."
+	Expand-Archive -LiteralPath $downloadPath -DestinationPath $extractPath -ErrorAction Stop
 
-	# Rename destination and tidy up
-	Write-Host 'Renaming directory and removing download artefact...'
-
-	$destinationPath = Join-Path -Path $InstallParentPath -ChildPath $OutFile
-
-	if (Test-Path -LiteralPath $destinationPath -PathType Container) {
-		Rename-Item -LiteralPath $destinationPath -NewName "$Project"
+	$entries = @(Get-ChildItem -LiteralPath $extractPath -Force)
+	if ($entries.Count -ne 1 -or -not $entries[0].PSIsContainer) {
+		throw "Archive for '$ReleaseName' must contain exactly one top-level directory."
 	}
-	elseif ($Upgrade) {
-		throw "Release '$ReleaseName' does not contain the expected '$OutFile' directory."
-	}
-	else {
-		# Necessary to handle branch downloads, which come as a ZIP containing a directory named similarly to "tigattack-VeeamNotify-2100906".
-		# Look for a directory less than 5 minutes old which matches the pattern described above.
-		(Get-ChildItem $InstallParentPath | Where-Object {
-			$_.LastWriteTime -gt (Get-Date).AddMinutes(-5) -and
-			$_.Name -match ".*-$Project-.*" -and
-			$_.PsIsContainer
-		})[0] | Rename-Item -NewName "$Project"
+	$root = $entries[0]
+	$expectedRoot = "$Project-$ReleaseName"
+	if ($Upgrade -and $root.Name -ne $expectedRoot) {
+		throw "Release '$ReleaseName' does not contain the expected '$expectedRoot' directory."
 	}
 
 	# Unblock PS and DLL files in installation directory
 	Write-Host 'Unblocking executable files in installation directory...'
-	$srcFiles = Get-ChildItem -LiteralPath "$InstallParentPath\$Project" -Recurse | Where-Object {
+	$srcFiles = Get-ChildItem -LiteralPath $root.FullName -Recurse | Where-Object {
 		$_.Name -match '\.(ps\w*|dll)$'
 	}
 
@@ -526,78 +500,65 @@ function Install-DownloadedProject {
 	catch {
 		if ($Upgrade) { throw }
 		Write-Warning 'Failed to unblock downloaded files. You will need to run the following command manually once installation is complete:'
-		Write-Host "gci $InstallParentPath -Recurse | ?{$_.Name -match '\.(ps\w*|dll)$'} | Unblock-File"
+		$installPath = Join-Path (Split-Path -LiteralPath $Workspace) $Project
+		Write-Host "gci '$($installPath.Replace("'", "''"))' -Recurse | ?{`$_.Name -match '\.(ps\w*|dll)$'} | Unblock-File"
 	}
 
 	# Clean up temp files
 	Remove-Item -LiteralPath $downloadPath
+	return $root.FullName
 }
 
-function Install-ProjectUpgrade {
+function Copy-UpgradeConfiguration {
 	param (
-		[string]$Project,
-		[string]$InstallParentPath,
-		[hashtable]$DownloadProperties
+		[string]$ConfigPath,
+		[string]$StagedConfig
 	)
 
-	$parent = (Get-Item -LiteralPath $InstallParentPath).FullName
-	$livePath = Join-Path $parent $Project
-	$id = [guid]::NewGuid().ToString('N')
-	$stageName = "$Project.stage-$id"
-	$backupName = "$Project.backup-$id"
-	$stageParent = Join-Path $parent $stageName
-	$backupPath = Join-Path $parent $backupName
-	$null = New-Item -Path $parent -Name $stageName -ItemType Directory
+	[IO.File]::Delete($stagedConfig)
+	[IO.File]::Open($stagedConfig, [IO.FileMode]::CreateNew).Dispose()
+	# Copy security onto an empty file so no secret bytes are exposed before the DACL applies.
+	$PSNativeCommandUseErrorActionPreference = $false
+	$robocopy = Join-Path $env:SystemRoot 'System32/robocopy.exe'
+	& $robocopy (Split-Path -LiteralPath $configPath) (Split-Path -LiteralPath $stagedConfig) 'conf.json' /COPY:SO /SECFIX /IS /IT /R:0 /W:0 | Out-Null
+	if ($LASTEXITCODE -ge 8 -or -not ($LASTEXITCODE -band 1)) {
+		throw "Could not copy Windows permissions for '$configPath' (robocopy exit code $LASTEXITCODE). The existing installation is unchanged."
+	}
+	$stagedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
+	if (-not $stagedAcl.AreAccessRulesProtected) {
+		# Keep copied inherited entries effective when the staged file moves.
+		$stagedAcl.SetAccessRuleProtection($true, $true)
+		Set-Acl -LiteralPath $stagedConfig -AclObject $stagedAcl -ErrorAction Stop
+	}
+	$ownerType = [Security.Principal.SecurityIdentifier]
+	$sourceOwner = (Get-Acl -LiteralPath $configPath -ErrorAction Stop).GetOwner($ownerType)
+	$appliedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
+	if (-not $appliedAcl.AreAccessRulesProtected -or $appliedAcl.GetOwner($ownerType) -ne $sourceOwner -or
+		(Get-Item -LiteralPath $stagedConfig -ErrorAction Stop).Length -ne 0) {
+		throw "Could not reproduce Windows permissions for '$configPath'. The existing installation is unchanged."
+	}
+	$source = [IO.File]::OpenRead($configPath)
 	try {
-		Install-DownloadedProject -Project $Project -InstallParentPath $stageParent @DownloadProperties -Upgrade
-		$stagedPath = Join-Path $stageParent $Project
-		foreach ($file in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt', 'resources/JsonValidator.psm1', 'config/schema.json', 'config/conf.example.json') {
-			if (-not (Test-Path -LiteralPath (Join-Path $stagedPath $file) -PathType Leaf)) {
-				throw "Staged release is missing '$file'. Download a complete release and retry; the existing installation is unchanged."
-			}
-		}
-		$stagedVersion = (Get-Content -LiteralPath (Join-Path $stagedPath 'resources/version.txt') -Raw).Trim()
-		if ($stagedVersion -ne $DownloadProperties.ReleaseName) {
-			throw "Staged version '$stagedVersion' does not match release '$($DownloadProperties.ReleaseName)'. The existing installation is unchanged."
-		}
+		$destination = [IO.File]::Open($stagedConfig, [IO.FileMode]::Open, [IO.FileAccess]::Write)
+		try { $source.CopyTo($destination) }
+		finally { $destination.Dispose() }
+	}
+	finally { $source.Dispose() }
+}
 
-		$configPath = Join-Path $livePath 'config/conf.json'
-		$stagedConfig = Join-Path $stagedPath 'config/conf.json'
-		$schemaPath = Join-Path $stagedPath 'config/schema.json'
-		$examplePath = Join-Path $stagedPath 'config/conf.example.json'
-		[IO.File]::Delete($stagedConfig)
-		[IO.File]::Open($stagedConfig, [IO.FileMode]::CreateNew).Dispose()
-		# Copy security onto an empty file so no secret bytes are exposed before the DACL applies.
-		$PSNativeCommandUseErrorActionPreference = $false
-		$robocopy = Join-Path $env:SystemRoot 'System32/robocopy.exe'
-		& $robocopy (Split-Path -LiteralPath $configPath) (Split-Path -LiteralPath $stagedConfig) 'conf.json' /COPY:SO /SECFIX /IS /IT /R:0 /W:0 | Out-Null
-		if ($LASTEXITCODE -ge 8 -or -not ($LASTEXITCODE -band 1)) {
-			throw "Could not copy Windows permissions for '$configPath' (robocopy exit code $LASTEXITCODE). The existing installation is unchanged."
-		}
-		$stagedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
-		if (-not $stagedAcl.AreAccessRulesProtected) {
-			# Keep copied inherited entries effective when the staged file moves.
-			$stagedAcl.SetAccessRuleProtection($true, $true)
-			Set-Acl -LiteralPath $stagedConfig -AclObject $stagedAcl -ErrorAction Stop
-		}
-		$ownerType = [Security.Principal.SecurityIdentifier]
-		$sourceOwner = (Get-Acl -LiteralPath $configPath -ErrorAction Stop).GetOwner($ownerType)
-		$appliedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
-		if (-not $appliedAcl.AreAccessRulesProtected -or $appliedAcl.GetOwner($ownerType) -ne $sourceOwner -or
-			(Get-Item -LiteralPath $stagedConfig -ErrorAction Stop).Length -ne 0) {
-			throw "Could not reproduce Windows permissions for '$configPath'. The existing installation is unchanged."
-		}
-		$source = [IO.File]::OpenRead($configPath)
-		try {
-			$destination = [IO.File]::Open($stagedConfig, [IO.FileMode]::Open, [IO.FileAccess]::Write)
-			try { $source.CopyTo($destination) }
-			finally { $destination.Dispose() }
-		}
-		finally { $source.Dispose() }
+function Confirm-StagedConfiguration {
+	param (
+		[string]$ConfigPath,
+		[string]$StagedPath,
+		[string]$StagedVersion
+	)
 
-		$validatorPath = Join-Path $stagedPath 'resources/JsonValidator.psm1'
-		# The child shell releases the validator DLLs before the staged directory moves.
-		$validate = @'
+	$stagedConfig = Join-Path $stagedPath 'config/conf.json'
+	$schemaPath = Join-Path $stagedPath 'config/schema.json'
+	$examplePath = Join-Path $stagedPath 'config/conf.example.json'
+	$validatorPath = Join-Path $stagedPath 'resources/JsonValidator.psm1'
+	# The child shell releases the validator DLLs before the staged directory moves.
+	$validate = @'
 $ErrorActionPreference = 'Stop'
 try {{
 	Import-Module -Name '{0}' *> $null
@@ -631,28 +592,61 @@ try {{
 }}
 catch {{ exit 1 }}
 '@
-		$validate = $validate -f $validatorPath.Replace("'", "''"), $stagedConfig.Replace("'", "''"), $schemaPath.Replace("'", "''"), $examplePath.Replace("'", "''")
-		$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($validate))
-		$shellPath = if ($PSVersionTable.PSEdition -eq 'Desktop') {
-			Join-Path $PSHOME 'powershell.exe'
+	$validate = $validate -f $validatorPath.Replace("'", "''"), $stagedConfig.Replace("'", "''"), $schemaPath.Replace("'", "''"), $examplePath.Replace("'", "''")
+	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($validate))
+	$shellPath = if ($PSVersionTable.PSEdition -eq 'Desktop') {
+		Join-Path $PSHOME 'powershell.exe'
+	}
+	else {
+		Join-Path $PSHOME 'pwsh.exe'
+	}
+	$PSNativeCommandUseErrorActionPreference = $false
+	$validationOutput = & $shellPath -NoProfile -NonInteractive -EncodedCommand $encoded
+	if ($LASTEXITCODE -eq 2) {
+		$hints = @(@($validationOutput) -cmatch '\AFailed schema rule [A-Za-z]+ at \$([.][A-Za-z_][A-Za-z0-9_]*)*[.]\z' | Select-Object -Unique)
+		$detail = ' '
+		if ($hints.Count -gt 0) {
+			$shown = $hints | Select-Object -First 5
+			$detail = "`n" + ($shown -join "`n") + "`n"
+			if ($hints.Count -gt 5) { $detail += "...and $($hints.Count - 5) more.`n" }
 		}
-		else {
-			Join-Path $PSHOME 'pwsh.exe'
-		}
-		$validationOutput = & $shellPath -NoProfile -NonInteractive -EncodedCommand $encoded
-		if ($LASTEXITCODE -eq 2) {
-			$hints = @(@($validationOutput) -cmatch '\AFailed schema rule [A-Za-z]+ at \$([.][A-Za-z_][A-Za-z0-9_]*)*[.]\z' | Select-Object -Unique)
-			$detail = ' '
-			if ($hints.Count -gt 0) {
-				$shown = $hints | Select-Object -First 5
-				$detail = "`n" + ($shown -join "`n") + "`n"
-				if ($hints.Count -gt 5) { $detail += "...and $($hints.Count - 5) more.`n" }
+		throw "Configuration '$configPath' is incompatible with release '$stagedVersion'.${detail}Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
+	}
+	if ($LASTEXITCODE -ne 0) {
+		throw "Could not validate the configuration against release '$stagedVersion'. Check that the release includes its validator dependencies and that its example config validates against its schema. The existing installation is unchanged."
+	}
+}
+
+function Install-ProjectUpgrade {
+	param (
+		[string]$Project,
+		[string]$InstallParentPath,
+		[hashtable]$DownloadProperties
+	)
+
+	$parent = (Get-Item -LiteralPath $InstallParentPath).FullName
+	$livePath = Join-Path $parent $Project
+	$id = [guid]::NewGuid().ToString('N')
+	$stageName = "$Project.stage-$id"
+	$backupName = "$Project.backup-$id"
+	$stageParent = Join-Path $parent $stageName
+	$backupPath = Join-Path $parent $backupName
+	$null = New-Item -Path $parent -Name $stageName -ItemType Directory
+	try {
+		$stagedPath = Expand-ProjectArchive -Project $Project -Workspace $stageParent @DownloadProperties -Upgrade
+		foreach ($file in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt', 'resources/JsonValidator.psm1', 'config/schema.json', 'config/conf.example.json') {
+			if (-not (Test-Path -LiteralPath (Join-Path $stagedPath $file) -PathType Leaf)) {
+				throw "Staged release is missing '$file'. Download a complete release and retry; the existing installation is unchanged."
 			}
-			throw "Configuration '$configPath' is incompatible with release '$stagedVersion'.${detail}Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
 		}
-		if ($LASTEXITCODE -ne 0) {
-			throw "Could not validate the configuration against release '$stagedVersion'. Check that the release includes its validator dependencies and that its example config validates against its schema. The existing installation is unchanged."
+		$stagedVersion = (Get-Content -LiteralPath (Join-Path $stagedPath 'resources/version.txt') -Raw).Trim()
+		if ($stagedVersion -ne $DownloadProperties.ReleaseName) {
+			throw "Staged version '$stagedVersion' does not match release '$($DownloadProperties.ReleaseName)'. The existing installation is unchanged."
 		}
+
+		$configPath = Join-Path $livePath 'config/conf.json'
+		Copy-UpgradeConfiguration -ConfigPath $configPath -StagedConfig (Join-Path $stagedPath 'config/conf.json')
+		Confirm-StagedConfiguration -ConfigPath $configPath -StagedPath $stagedPath -StagedVersion $stagedVersion
 
 		Rename-Item -LiteralPath $livePath -NewName $backupName -ErrorAction Stop
 		try {
@@ -998,11 +992,18 @@ if ($Upgrade) {
 }
 
 # Download and install the project
-Install-DownloadedProject -Project $project `
-	-InstallParentPath $InstallParentPath `
-	-DownloadUrl $downloadProperties.DownloadUrl `
-	-OutFile $downloadProperties.OutFile `
-	-ReleaseName $downloadProperties.ReleaseName
+if (-not (Test-Path -LiteralPath $InstallParentPath -PathType Container)) {
+	$null = New-Item -Path $InstallParentPath -ItemType Directory
+}
+$parent = (Get-Item -LiteralPath $InstallParentPath).FullName
+$workspace = (New-Item -Path $parent -Name "$project.stage-$([guid]::NewGuid().ToString('N'))" -ItemType Directory).FullName
+try {
+	$stagedPath = Expand-ProjectArchive -Project $project -Workspace $workspace @downloadProperties
+	[IO.Directory]::Move($stagedPath, (Join-Path $parent $project))
+}
+finally {
+	Remove-Item -LiteralPath $workspace -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # Configure the installation if not running in non-interactive mode
 if (-not $NonInteractive) {

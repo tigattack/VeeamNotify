@@ -132,7 +132,7 @@ Describe 'Installer upgrade' -Skip:([Environment]::OSVersion.Platform -ne 'Win32
 		Mock Rename-Item {
 			[IO.Directory]::Move($LiteralPath, (Join-Path $installParent $NewName))
 			$stage = Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.stage-*'
-			[IO.Directory]::Move((Join-Path $stage.FullName 'VeeamNotify'), (Join-Path $stage.FullName 'unavailable'))
+			[IO.Directory]::Move((Join-Path $stage.FullName "extracted/VeeamNotify-$newVersion"), (Join-Path $stage.FullName 'unavailable'))
 		} -ParameterFilter { $LiteralPath -eq $live -and $NewName -like 'VeeamNotify.backup-*' }
 
 		{ & $installer -Upgrade -Latest Release -InstallParentPath $installParent } | Should -Throw '*original installation was restored*'
