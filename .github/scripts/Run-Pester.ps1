@@ -1,7 +1,8 @@
 param ([switch]$Smoke)
 
-Install-Module Pester -RequiredVersion 5.9.0 -Repository PSGallery -Scope CurrentUser -Force
-Import-Module Pester -RequiredVersion 5.9.0
+$PesterVersion = '5.9.0'
+Install-Module Pester -RequiredVersion $PesterVersion -Repository PSGallery -Scope CurrentUser -Force
+Import-Module Pester -RequiredVersion $PesterVersion
 
 if ($Smoke) {
 	Invoke-Pester -CI -Path ./tests/InstallerRelease.Smoke.ps1

@@ -3,5 +3,14 @@
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "managerFilePatterns": [".github/scripts/Run-Pester.ps1", ".github/workflows/script-analyzer.yml"],
+      "matchStrings": ["\\$(?<depName>Pester|PSScriptAnalyzer)Version = '(?<currentValue>[^']+)'"],
+      "datasourceTemplate": "nuget",
+      "registryUrlTemplate": "https://www.powershellgallery.com/api/v2"
+    }
   ]
 }
