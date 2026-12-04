@@ -41,11 +41,16 @@ As much relevant information as I've been able to discover from such backup sess
 
 ## Installation
 
-Requirements:
-* Veeam Backup & Replication 12 or higher.
-* PowerShell 5.1 or higher.
+The installer launches configuration deployment in the shell that matches the installed Veeam PowerShell module:
+
+| Veeam | Shell                                                                     |
+| ----- | ------------------------------------------------------------------------- |
+| 12    | Windows PowerShell 5.1 (`powershell.exe`)                                 |
+| 13+   | PowerShell 7 (`pwsh.exe`), using the version required by your Veeam build |
 
 Please see the [How to Install](https://github.com/tigattack/VeeamNotify/wiki/%F0%9F%94%A7-How-to-Install) wiki page.
+
+After upgrading Veeam or switching shells, run `resources\DeployVeeamConfiguration.ps1` from your VeeamNotify installation in the matching shell. Pass `-InstallParentPath` if you installed outside `C:\VeeamScripts`. The deployer updates standard VeeamNotify hooks; **All** mode leaves unrelated hooks alone. For manually configured hooks, point the job directly at the matching PowerShell executable with `-File` and the path to `Bootstrap.ps1`.
 
 ## Configuration
 

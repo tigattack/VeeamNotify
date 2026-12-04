@@ -18,18 +18,20 @@ function Get-VBRSessionInfo {
 	Import-Module Veeam.Backup.PowerShell -DisableNameChecking
 
 	switch ($JobType) {
-		# VM job
-		{$_ -in 'Backup', 'Replica'} {
+		{$_ -in 'Backup', 'Replica', 'EpAgentBackup'} {
 
 			# Get the session details.
 			$session = Get-VBRBackupSession -Id $SessionId
+			if ($null -eq $session) {
+				throw "$JobType job session with ID '$SessionId' could not be found."
+			}
 
 			# Get the job's name from the session details.
 			$jobName = $session.Name
 		}
 
-		# Agent or tape job
-		{$_ -in 'EpAgentBackup', 'BackupToTape', 'FileToTape'} {
+		# Tape job
+		{$_ -in 'BackupToTape', 'FileToTape'} {
 			# Fetch current session to load .NET module
 			# It appears some of the underlying .NET items are lazy-loaded, so this is necessary
 			# to load in whatever's required to utilise the GetByOriginalSessionId method.

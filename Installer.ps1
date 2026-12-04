@@ -260,11 +260,11 @@ function Get-InstallationSource {
 					# Query release stream
 					$releasePrompt = $true
 					$releaseTypePrompt = @{
-						Title = 'Release Selection'
+						Title       = 'Release Selection'
 						Description = "Which release type would you like to install?`nLatest stable: $latestStable`nLatest prerelease: $latestPrerelease"
-						Default = 'Yes'
-						OptionAKey = 'Stable' ; OptionATitle = 'Install Latest Stable'
-						OptionBKey = 'Prerelease' ; OptionBTitle = 'Install Latest Prerelease'
+						Default     = 'Yes'
+						OptionAKey 	= 'Stable' ; OptionATitle = 'Install Latest Stable'
+						OptionBKey 	= 'Prerelease' ; OptionBTitle = 'Install Latest Prerelease'
 					}
 					if (YesNoPrompt @releaseTypePrompt) {
 						$Latest = 'Release'
@@ -684,6 +684,45 @@ function Set-MentionPreference {
 	return $Config
 }
 
+function Get-VeeamDeploymentShell {
+	$moduleQuery = @{
+		Name          = 'Veeam.Backup.PowerShell'
+		ListAvailable = $true
+	}
+	if ($PSVersionTable.PSEdition -eq 'Core') {
+		$moduleQuery.SkipEditionCheck = $true
+	}
+	$versions = @(Get-Module @moduleQuery | ForEach-Object {
+			if ($_.Version.Major -eq 0 -and $_.Path -like '*.psd1') {
+				$manifest = Import-PowerShellDataFile -LiteralPath $_.Path
+				([version]$manifest.ModuleVersion).Major
+			}
+			else {
+				$_.Version.Major
+			}
+		} | Sort-Object -Unique)
+	if ($versions.Count -ne 1 -or $versions[0] -lt 12) {
+		throw 'Could not identify a single supported Veeam PowerShell module version (12 or later). Verify the Veeam console is installed, or run DeployVeeamConfiguration.ps1 manually in the matching shell.'
+	}
+
+	if ($versions[0] -eq 12) {
+		$shellPath = Join-Path -Path $env:SystemRoot -ChildPath 'System32/WindowsPowerShell/v1.0/powershell.exe'
+		$shellName = 'Windows PowerShell 5.1'
+	}
+	else {
+		$shellPath = (Get-Command -Name 'pwsh.exe' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1).Path
+		if (-not $shellPath) {
+			$shellPath = Join-Path -Path $env:ProgramFiles -ChildPath 'PowerShell/7/pwsh.exe'
+		}
+		$shellName = 'the PowerShell 7 version required by your Veeam build'
+	}
+
+	if (-not (Test-Path -LiteralPath $shellPath -PathType Leaf)) {
+		throw "VBR $($versions[0]) requires $shellName for deployment. Could not find '$shellPath'."
+	}
+	return $shellPath
+}
+
 function Invoke-DeploymentTool {
 	[CmdletBinding()]
 	param (
@@ -697,14 +736,21 @@ function Invoke-DeploymentTool {
 	# Query for configuration deployment script.
 	$runDeploymentToolPrompt = @{
 		Title        = 'Configuration Deployment Tool'
-		Description  = "Would you like to to run the VeeamNotify configuration deployment tool?`nNone of your job configurations will be modified without confirmation."
+		Description  = 'Run the VeeamNotify configuration deployment tool?'
 		Default      = 'Yes'
 		OptionATitle = 'Run Deployment Tool'
 		OptionBTitle = 'Skip Deployment Tool'
 	}
 	if (YesNoPrompt @runDeploymentToolPrompt) {
-		Write-Host "`nRunning configuration deployment script...`n"
-		& "$InstallParentPath\$Project\resources\DeployVeeamConfiguration.ps1" -InstallParentPath $InstallParentPath
+		$shellPath = Get-VeeamDeploymentShell
+		$deploymentPath = Join-Path -Path $InstallParentPath -ChildPath "$Project\resources\DeployVeeamConfiguration.ps1"
+		$quotedParentPath = $InstallParentPath -replace '\\+$', '$0$0'
+		$deploymentArgs = '-NoProfile -File "{0}" -InstallParentPath "{1}"' -f $deploymentPath, $quotedParentPath
+		Write-Host "`nRunning configuration deployment with '$shellPath'...`n"
+		$deploymentProcess = Start-Process -FilePath $shellPath -ArgumentList $deploymentArgs -NoNewWindow -Wait -PassThru -ErrorAction Stop
+		if ($deploymentProcess.ExitCode -ne 0) {
+			throw "Configuration deployment failed (exit code $($deploymentProcess.ExitCode))."
+		}
 	}
 }
 

@@ -78,28 +78,15 @@ function Show-Prompt {
 	return $host.UI.PromptForChoice($Title, $Message, $Choices, $DefaultOption)
 }
 
-function Update-JobWithFullPowershellPath {
+function Test-VeeamNotifyPostScript {
 	param(
-		[Parameter(Mandatory)]$Job,
-		[string]$PowershellPath,
-		[string]$PostScriptCmd
+		[string]$PostScriptCmd,
+		[string]$BootstrapPath
 	)
 
-	Write-StatusMessage -Status 'Warning' -JobName $Job.Name -Message 'Job is already configured for VeeamNotify, but does not have a full path to PowerShell. Updating...'
-
-	try {
-		$jobOptions = $Job.GetOptions()
-		# Replace Powershell.exe with full path in a new variable for update.
-		$PostScriptFullPSPath = $PostScriptCmd -replace 'Powershell.exe', "$PowershellPath"
-		# Set job to use modified post script path
-		$jobOptions.JobScriptCommand.PostScriptCommandLine = $PostScriptFullPSPath
-		$null = Set-VeeamJobOptions -Job $Job -Options $jobOptions
-
-		Write-StatusMessage -Status 'Success' -JobName $Job.Name -Message 'Job updated with the full PowerShell path.'
-	}
-	catch {
-		DeploymentError
-	}
+	$launcher = '(?:[A-Z]:\\(?:[^\\/:*?"<>|&\r\n]+\\)*)?(?:powershell|pwsh)\.exe'
+	$scriptPath = [regex]::Escape($BootstrapPath)
+	return $PostScriptCmd -match ('^\s*(?:"{0}"|{0})\s+-NoProfile\s+-ExecutionPolicy\s+Bypass\s+-File\s+(?:"{1}"|{1})\s*$' -f $launcher, $scriptPath)
 }
 
 function Update-ExistingPostScript {
@@ -205,35 +192,36 @@ function Enable-PostScript {
 function Set-BackupJobPostScript {
 	param(
 		[Parameter(Mandatory)]$Job,
-		[string]$NewPostScriptCmd,
-		[string]$PowershellPath,
+		[string]$PowerShellExePath,
+		[string]$BootstrapPath,
 		[bool]$AskBeforeConfiguring = $true
 	)
+
+	$newPostScriptCmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -File "{1}"' -f $PowerShellExePath, $BootstrapPath
 
 	# Get post-job script options for job
 	$jobOptions = $Job.GetOptions()
 	$postScriptEnabled = $jobOptions.JobScriptCommand.PostScriptEnabled
 	$postScriptCmd = $jobOptions.JobScriptCommand.PostScriptCommandLine
 
-	# Check if job is already configured for VeeamNotify
-	if ($postScriptCmd -eq $NewPostScriptCmd) {
-		# Check if job has full PowerShell.exe path
-		if ($postScriptCmd.StartsWith('powershell.exe', 'CurrentCultureIgnoreCase')) {
-			return Update-JobWithFullPowershellPath -Job $Job -PowershellPath $PowershellPath -PostScriptCmd $postScriptCmd
-		}
-
-		# skip if all correct
+	if ($postScriptEnabled -and $postScriptCmd -eq $NewPostScriptCmd) {
 		Write-StatusMessage -Status 'Warning' -JobName $Job.Name -Message 'Job is already configured for VeeamNotify; Skipping.'
 		return
 	}
 
-	# Different actions whether post-job script is already enabled
-	if ($postScriptEnabled) {
-		return Update-ExistingPostScript -Job $Job -NewPostScriptCmd $NewPostScriptCmd -CurrentPostScriptCmd $postScriptCmd -AskBeforeOverwriting $AskBeforeConfiguring
+	if ($postScriptCmd -and -not (Test-VeeamNotifyPostScript -PostScriptCmd $postScriptCmd -BootstrapPath $BootstrapPath)) {
+		if (-not $AskBeforeConfiguring -or -not $postScriptEnabled) {
+			Write-StatusMessage -Status 'Warning' -JobName $Job.Name -Message 'Leaving the unrelated post-job script unchanged.'
+			return
+		}
+		return Update-ExistingPostScript -Job $Job -NewPostScriptCmd $NewPostScriptCmd -CurrentPostScriptCmd $postScriptCmd
 	}
-	else {
-		return Enable-PostScript -Job $Job -NewPostScriptCmd $NewPostScriptCmd -AskBeforeEnabling $AskBeforeConfiguring
+
+	if ($postScriptEnabled -and $postScriptCmd) {
+		return Update-ExistingPostScript -Job $Job -NewPostScriptCmd $NewPostScriptCmd -CurrentPostScriptCmd $postScriptCmd -AskBeforeOverwriting $false
 	}
+
+	return Enable-PostScript -Job $Job -NewPostScriptCmd $NewPostScriptCmd -AskBeforeEnabling $AskBeforeConfiguring
 }
 
 function Show-JobSelectionMenu {
@@ -277,8 +265,8 @@ function Get-JobSelection {
 function Start-JobConfiguration {
 	param(
 		[array]$Jobs,
-		[string]$PostScriptCmd,
-		[string]$PowerShellPath,
+		[string]$PowerShellExePath,
+		[string]$BootstrapPath,
 		[ValidateSet('All', 'Interactive', 'None')]
 		[string]$Mode = 'Interactive'
 	)
@@ -286,7 +274,7 @@ function Start-JobConfiguration {
 	switch ($Mode) {
 		'All' {
 			foreach ($job in $Jobs) {
-				Set-BackupJobPostScript -Job $job -NewPostScriptCmd $PostScriptCmd -PowershellPath $PowerShellPath -AskBeforeConfiguring $false
+				Set-BackupJobPostScript -Job $job -PowerShellExePath $PowerShellExePath -BootstrapPath $BootstrapPath -AskBeforeConfiguring $false
 			}
 		}
 		'Interactive' {
@@ -295,7 +283,7 @@ function Start-JobConfiguration {
 				$selectedJob = Get-JobSelection -JobMenu $jobMenu
 				if ($null -eq $selectedJob) { break }
 
-				Set-BackupJobPostScript -Job $selectedJob -NewPostScriptCmd $PostScriptCmd -PowershellPath $PowerShellPath -AskBeforeConfiguring $true
+				Set-BackupJobPostScript -Job $selectedJob -PowerShellExePath $PowerShellExePath -BootstrapPath $BootstrapPath
 			} while ($true)
 		}
 		'None' {
@@ -306,20 +294,18 @@ function Start-JobConfiguration {
 
 # Main script execution starts here
 
-# Get PowerShell path
-try {
-	$powershellExePath = (Get-Command -Name 'powershell.exe' -ErrorAction Stop).Path
-}
-catch {
-	DeploymentError
-}
-
-$newPostScriptCmd = "$powershellExePath -NoProfile -ExecutionPolicy Bypass -File $(Join-Path -Path "$InstallParentPath" -ChildPath 'VeeamNotify\Bootstrap.ps1')"
-
 Write-StatusMessage -Message "Importing Veeam module and discovering supported jobs, please wait...`n"
 
-# Import Veeam module
-Import-Module Veeam.Backup.PowerShell -DisableNameChecking
+try {
+	Import-Module Veeam.Backup.PowerShell -DisableNameChecking -ErrorAction Stop
+}
+catch {
+	throw "Could not load Veeam.Backup.PowerShell in PowerShell $($PSVersionTable.PSVersion). Run deployment in Windows PowerShell 5.1 for VBR 12 or the PowerShell 7 version required by VBR 13. Module error: $($_.Exception.Message)"
+}
+
+$powershellExe = if ($PSVersionTable.PSEdition -eq 'Desktop') { 'powershell.exe' } else { 'pwsh.exe' }
+$powershellExePath = Join-Path -Path $PSHOME -ChildPath $powershellExe
+$bootstrapPath = Join-Path -Path $InstallParentPath -ChildPath 'VeeamNotify\Bootstrap.ps1'
 
 # Get all supported jobs
 $backupJobs = Get-VBRJob -WarningAction SilentlyContinue | Where-Object {
@@ -370,16 +356,16 @@ if ($backupResult -eq 0) {
 
 # Query configure all or selected jobs
 $modeInteractive = New-PromptChoice -Label '&Interactive' -HelpMessage 'Choose jobs to configure one by one.'
-$modeAll = New-PromptChoice -Label '&All' -HelpMessage 'Configure all supported jobs automatically.'
+$modeAll = New-PromptChoice -Label '&All' -HelpMessage 'Configure all supported jobs except those with unrelated post-job scripts.'
 $modeNone = New-PromptChoice -Label '&None' -HelpMessage 'Do not configure any jobs.'
 $modeOptions = @($modeInteractive, $modeAll, $modeNone)
 $modeMessage = 'How would you like to configure your jobs?'
 $modeResult = Show-Prompt -Title 'Configuration Mode' -Message $modeMessage -Choices $modeOptions -DefaultOption 0
 
 switch ($modeResult) {
-	0 { Start-JobConfiguration -Jobs $backupJobs -PostScriptCmd $newPostScriptCmd -PowerShellPath $powershellExePath -Mode 'Interactive' }
-	1 { Start-JobConfiguration -Jobs $backupJobs -PostScriptCmd $newPostScriptCmd -PowerShellPath $powershellExePath -Mode 'All' }
-	2 { Start-JobConfiguration -Jobs $backupJobs -PostScriptCmd $newPostScriptCmd -PowerShellPath $powershellExePath -Mode 'None' }
+	0 { Start-JobConfiguration -Jobs $backupJobs -PowerShellExePath $powershellExePath -BootstrapPath $bootstrapPath -Mode 'Interactive' }
+	1 { Start-JobConfiguration -Jobs $backupJobs -PowerShellExePath $powershellExePath -BootstrapPath $bootstrapPath -Mode 'All' }
+	2 { Start-JobConfiguration -Jobs $backupJobs -PowerShellExePath $powershellExePath -BootstrapPath $bootstrapPath -Mode 'None' }
 }
 
 if ($MyInvocation.ScriptName -notlike '*Installer.ps1') {
