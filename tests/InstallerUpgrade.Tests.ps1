@@ -58,7 +58,7 @@ Describe 'Installer upgrade' -Skip:([Environment]::OSVersion.Platform -ne 'Win32
 		$acl.SetOwner($owner)
 		Set-Acl -LiteralPath $config -AclObject $acl
 
-		& $installer -Upgrade -InstallParentPath $installParent
+		& ([scriptblock]::Create((Get-Content -LiteralPath $installer -Raw))) -Upgrade -InstallParentPath $installParent
 
 		$LASTEXITCODE | Should -Be 0
 		Get-Content -LiteralPath $versionFile | Should -BeExactly $newVersion

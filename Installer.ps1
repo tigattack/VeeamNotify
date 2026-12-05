@@ -107,23 +107,16 @@ function Test-InstallationPrerequisites {
 	}
 	elseif (Test-Path "$InstallPath\$Project\resources\version.txt") {
 		$installedVersion = (Get-Content -Raw "$InstallPath\$Project\resources\version.txt").Trim()
-		Write-Host -ForegroundColor Yellow "`n$Project $installedVersion is already installed. Use -Upgrade to upgrade it.`n"
-		return $false
+		throw "$Project $installedVersion is already installed. Use -Upgrade to upgrade it."
 	}
 	elseif ((Test-Path "$InstallPath\$Project") -and (Get-ChildItem "$InstallPath\$Project").Count -gt 0) {
-		"`nThe install path ($InstallPath\$Project) already exists with children, " `
-			+ "but an existing installation couldn't be detected (looking for $InstallPath\$Project\resources\version.txt)." | Write-Host
-		Write-Host "Please remove the install path and retry.`n`n"
-		return $false
+		throw "The install path '$InstallPath\$Project' is not empty and does not contain a recognised installation. Choose another install path or move the directory aside before retrying."
 	}
 
 	# Validate Latest parameter if provided
 	if ($Latest -and $Latest -notin 'Release', 'Prerelease') {
-		Write-Warning "Latest parameter value must be one of 'Release' or 'Prelease'."
-		return $false
+		throw "Latest parameter value must be one of 'Release' or 'Prerelease'."
 	}
-
-	return $true
 }
 
 function Get-GitHubReleaseInfo {
@@ -249,7 +242,7 @@ function Get-InstallationSource {
 				$downloadQuery_result = 2
 			}
 			else {
-				exit
+				return
 			}
 		}
 
@@ -286,7 +279,7 @@ function Get-InstallationSource {
 						$Latest = 'Prerelease'
 					}
 					else {
-						exit
+						return
 					}
 				}
 			}
@@ -917,8 +910,7 @@ VeeamNotify Installer
 '@
 
 # Validate prerequisites
-$validPrereqs = Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Latest $Latest -Upgrade:$Upgrade
-if (-not $validPrereqs) { exit 1 }
+Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Latest $Latest -Upgrade:$Upgrade
 if ($Upgrade -and -not $Version -and -not $Latest) { $Latest = 'Release' }
 
 # Get GitHub release info
@@ -929,10 +921,11 @@ $gitHubInfo = if (-not $Branch -and -not $PullRequest) {
 
 # Determine what to download and install
 $downloadProperties = Get-InstallationSource -Project $project -Version $Version -Latest $Latest -Branch $Branch -PullRequest $PullRequest -NonInteractive:$NonInteractive -GitHubInfo $gitHubInfo
+if (-not $downloadProperties) { return }
 
 if ($Upgrade) {
 	Install-ProjectUpgrade -Project $project -InstallParentPath $InstallParentPath -DownloadProperties $downloadProperties
-	exit 0
+	return
 }
 
 # Download and install the project
