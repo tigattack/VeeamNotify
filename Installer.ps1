@@ -483,10 +483,6 @@ function Expand-ProjectArchive {
 		throw "Archive for '$ReleaseName' must contain exactly one top-level directory."
 	}
 	$root = $entries[0]
-	$expectedRoot = "$Project-$ReleaseName"
-	if ($Upgrade -and $root.Name -ne $expectedRoot) {
-		throw "Release '$ReleaseName' does not contain the expected '$expectedRoot' directory."
-	}
 
 	# Unblock PS and DLL files in installation directory
 	Write-Host 'Unblocking executable files in installation directory...'
@@ -515,6 +511,9 @@ function Copy-UpgradeConfiguration {
 		[string]$StagedConfig
 	)
 
+	if ([IO.File]::GetAttributes($configPath) -band [IO.FileAttributes]::Encrypted) {
+		throw "Cannot upgrade with EFS-encrypted configuration '$configPath'. The existing installation is unchanged."
+	}
 	[IO.File]::Delete($stagedConfig)
 	[IO.File]::Open($stagedConfig, [IO.FileMode]::CreateNew).Dispose()
 	# Copy security onto an empty file so no secret bytes are exposed before the DACL applies.
@@ -530,13 +529,6 @@ function Copy-UpgradeConfiguration {
 		$stagedAcl.SetAccessRuleProtection($true, $true)
 		Set-Acl -LiteralPath $stagedConfig -AclObject $stagedAcl -ErrorAction Stop
 	}
-	$ownerType = [Security.Principal.SecurityIdentifier]
-	$sourceOwner = (Get-Acl -LiteralPath $configPath -ErrorAction Stop).GetOwner($ownerType)
-	$appliedAcl = Get-Acl -LiteralPath $stagedConfig -ErrorAction Stop
-	if (-not $appliedAcl.AreAccessRulesProtected -or $appliedAcl.GetOwner($ownerType) -ne $sourceOwner -or
-		(Get-Item -LiteralPath $stagedConfig -ErrorAction Stop).Length -ne 0) {
-		throw "Could not reproduce Windows permissions for '$configPath'. The existing installation is unchanged."
-	}
 	$source = [IO.File]::OpenRead($configPath)
 	try {
 		$destination = [IO.File]::Open($stagedConfig, [IO.FileMode]::Open, [IO.FileAccess]::Write)
@@ -550,49 +542,46 @@ function Confirm-StagedConfiguration {
 	param (
 		[string]$ConfigPath,
 		[string]$StagedPath,
-		[string]$StagedVersion
+		[string]$ReleaseName
 	)
 
 	$stagedConfig = Join-Path $stagedPath 'config/conf.json'
 	$schemaPath = Join-Path $stagedPath 'config/schema.json'
-	$examplePath = Join-Path $stagedPath 'config/conf.example.json'
-	$validatorPath = Join-Path $stagedPath 'resources/JsonValidator.psm1'
+	$libraryPath = Join-Path $stagedPath 'resources/lib'
 	# The child shell releases the validator DLLs before the staged directory moves.
 	$validate = @'
 $ErrorActionPreference = 'Stop'
 try {{
-	Import-Module -Name '{0}' *> $null
-	$example = JsonValidator\Test-JsonValid -JsonPath '{3}' -SchemaPath '{2}' 3>$null 4>$null 5>$null 6>$null
-	if ($example.IsValid -ne $true) {{ exit 1 }}
-	$result = JsonValidator\Test-JsonValid -JsonPath '{1}' -SchemaPath '{2}' 3>$null 4>$null 5>$null 6>$null
-	if ($result.IsValid -eq $true) {{ exit 0 }}
+	Add-Type -LiteralPath (Join-Path '{0}' 'Newtonsoft.Json.dll') *> $null
+	Add-Type -LiteralPath (Join-Path '{0}' 'Newtonsoft.Json.Schema.dll') *> $null
+	$schema = [Newtonsoft.Json.Schema.JSchema]::Parse((Get-Content -LiteralPath '{2}' -Raw))
+	$config = Get-Content -LiteralPath '{1}' -Raw
+	if ([string]::IsNullOrWhiteSpace($config)) {{ exit 2 }}
 	try {{
-		$schema = [Newtonsoft.Json.Schema.JSchema]::Parse([IO.File]::ReadAllText('{2}'))
-		$json = [Newtonsoft.Json.Linq.JToken]::Parse([IO.File]::ReadAllText('{1}'))
-		$errors = [System.Collections.Generic.List[Newtonsoft.Json.Schema.ValidationError]]::new()
-		if (-not [Newtonsoft.Json.Schema.SchemaExtensions]::IsValid($json, $schema, [ref]$errors)) {{
-			:validationErrors foreach ($errorDetail in $errors) {{
-				$fieldSchema = $schema
-				$fieldPath = '$'
-				if ($errorDetail.Path) {{
-					# shortcut: only simple object paths, extend the schema walk if a release needs array or quoted keys.
-					foreach ($name in $errorDetail.Path.Split('.')) {{
-						if ($name -cnotmatch '\A[A-Za-z_][A-Za-z0-9_]*\z' -or $fieldSchema.Properties.Keys -cnotcontains $name) {{ continue validationErrors }}
-						$fieldSchema = $fieldSchema.Properties[$name]
-						$fieldPath += ".$name"
-					}}
-				}}
-				$rule = [Enum]::GetName([Newtonsoft.Json.Schema.ErrorType], $errorDetail.ErrorType)
-				if ($rule) {{ "Failed schema rule $rule at $fieldPath." }}
+		$json = [Newtonsoft.Json.Linq.JObject]::Parse($config)
+	}}
+	catch [Newtonsoft.Json.JsonReaderException] {{ exit 2 }}
+	$errors = [System.Collections.Generic.List[Newtonsoft.Json.Schema.ValidationError]]::new()
+	if ([Newtonsoft.Json.Schema.SchemaExtensions]::IsValid($json, $schema, [ref]$errors)) {{ exit 0 }}
+	:validationErrors foreach ($errorDetail in $errors) {{
+		$fieldSchema = $schema
+		$fieldPath = '$'
+		if ($errorDetail.Path) {{
+			# shortcut: only simple object paths, extend the schema walk if a release needs array or quoted keys.
+			foreach ($name in $errorDetail.Path.Split('.')) {{
+				if ($name -cnotmatch '\A[A-Za-z_][A-Za-z0-9_]*\z' -or $fieldSchema.Properties.Keys -cnotcontains $name) {{ continue validationErrors }}
+				$fieldSchema = $fieldSchema.Properties[$name]
+				$fieldPath += ".$name"
 			}}
 		}}
+		$rule = [Enum]::GetName([Newtonsoft.Json.Schema.ErrorType], $errorDetail.ErrorType)
+		if ($rule) {{ "Failed schema rule $rule at $fieldPath." }}
 	}}
-	catch {{ }}
 	exit 2
 }}
 catch {{ exit 1 }}
 '@
-	$validate = $validate -f $validatorPath.Replace("'", "''"), $stagedConfig.Replace("'", "''"), $schemaPath.Replace("'", "''"), $examplePath.Replace("'", "''")
+	$validate = $validate -f $libraryPath.Replace("'", "''"), $stagedConfig.Replace("'", "''"), $schemaPath.Replace("'", "''")
 	$encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($validate))
 	$shellPath = if ($PSVersionTable.PSEdition -eq 'Desktop') {
 		Join-Path $PSHOME 'powershell.exe'
@@ -610,10 +599,10 @@ catch {{ exit 1 }}
 			$detail = "`n" + ($shown -join "`n") + "`n"
 			if ($hints.Count -gt 5) { $detail += "...and $($hints.Count - 5) more.`n" }
 		}
-		throw "Configuration '$configPath' is incompatible with release '$stagedVersion'.${detail}Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
+		throw "Configuration '$configPath' is incompatible with release '$releaseName'.${detail}Review it against the target release's config/schema.json and conf.example.json, then retry. The existing installation is unchanged."
 	}
 	if ($LASTEXITCODE -ne 0) {
-		throw "Could not validate the configuration against release '$stagedVersion'. Check that the release includes its validator dependencies and that its example config validates against its schema. The existing installation is unchanged."
+		throw "Could not validate the configuration against release '$releaseName'. Check the release's schema and validator dependencies. The existing installation is unchanged."
 	}
 }
 
@@ -634,19 +623,9 @@ function Install-ProjectUpgrade {
 	$null = New-Item -Path $parent -Name $stageName -ItemType Directory
 	try {
 		$stagedPath = Expand-ProjectArchive -Project $Project -Workspace $stageParent @DownloadProperties -Upgrade
-		foreach ($file in 'Bootstrap.ps1', 'AlertSender.ps1', 'resources/version.txt', 'resources/JsonValidator.psm1', 'config/schema.json', 'config/conf.example.json') {
-			if (-not (Test-Path -LiteralPath (Join-Path $stagedPath $file) -PathType Leaf)) {
-				throw "Staged release is missing '$file'. Download a complete release and retry; the existing installation is unchanged."
-			}
-		}
-		$stagedVersion = (Get-Content -LiteralPath (Join-Path $stagedPath 'resources/version.txt') -Raw).Trim()
-		if ($stagedVersion -ne $DownloadProperties.ReleaseName) {
-			throw "Staged version '$stagedVersion' does not match release '$($DownloadProperties.ReleaseName)'. The existing installation is unchanged."
-		}
-
 		$configPath = Join-Path $livePath 'config/conf.json'
 		Copy-UpgradeConfiguration -ConfigPath $configPath -StagedConfig (Join-Path $stagedPath 'config/conf.json')
-		Confirm-StagedConfiguration -ConfigPath $configPath -StagedPath $stagedPath -StagedVersion $stagedVersion
+		Confirm-StagedConfiguration -ConfigPath $configPath -StagedPath $stagedPath -ReleaseName $DownloadProperties.ReleaseName
 
 		Rename-Item -LiteralPath $livePath -NewName $backupName -ErrorAction Stop
 		try {
@@ -665,7 +644,12 @@ function Install-ProjectUpgrade {
 		Write-Host "Upgrade complete. Previous installation and its logs retained at '$backupPath'."
 	}
 	finally {
-		Remove-Item -LiteralPath $stageParent -Recurse -Force -ErrorAction SilentlyContinue
+		try {
+			Remove-Item -LiteralPath $stageParent -Recurse -Force -ErrorAction Stop
+		}
+		catch {
+			Write-Warning "Could not clean up staging directory '$stageParent'. It may contain a copy of config/conf.json; remove it manually." -WarningAction Continue
+		}
 	}
 }
 

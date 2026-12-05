@@ -88,6 +88,51 @@ Describe 'Installer upgrade' -Skip:([Environment]::OSVersion.Platform -ne 'Win32
 		@(Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.backup-*').Count | Should -Be 1
 	}
 
+	It 'refuses malformed configuration: <case>' -ForEach @(
+		@{ case = 'comment only'; commentOnly = $true }
+		@{ case = 'trailing object'; commentOnly = $false }
+	) {
+		$secret = 'sentinel-secret-in-malformed-json'
+		$invalid = "/* $secret */"
+		if (-not $commentOnly) {
+			$invalid = (Get-Content -LiteralPath $config -Raw) + "`n{""$secret"":true}"
+		}
+		Set-Content -LiteralPath $config -Value $invalid
+		$originalHash = (Get-FileHash -LiteralPath $config).Hash
+
+		$failure = $null
+		$output = try { & $installer -Upgrade -Version $newVersion -InstallParentPath $installParent *>&1 }
+		catch { $failure = $_ }
+
+		$failure.Exception.Message | Should -BeLike '*incompatible with release*'
+		($output + [string]$failure | Out-String) | Should -Not -Match ([regex]::Escape($secret))
+		(Get-FileHash -LiteralPath $config).Hash | Should -BeExactly $originalHash
+		@(Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.backup-*').Count | Should -Be 1
+	}
+
+	It 'warns about leftover staging without masking the original error' {
+		Set-Content -LiteralPath $config -Value '{}'
+		Mock Remove-Item { throw 'staging directory is locked' } -ParameterFilter { $LiteralPath -like "$installParent\VeeamNotify.stage-*" -and $Recurse }
+		$WarningPreference = 'Stop'
+		$failure = $null
+		$warnings = [System.Collections.Generic.List[string]]::new()
+		try {
+			& $installer -Upgrade -Version $newVersion -InstallParentPath $installParent 3>&1 | ForEach-Object {
+				if ($_ -is [System.Management.Automation.WarningRecord]) { $warnings.Add($_.Message) }
+			}
+		}
+		catch { $failure = $_ }
+		$leftover = Get-ChildItem -LiteralPath $installParent -Filter 'VeeamNotify.stage-*'
+		try {
+			$failure.Exception.Message | Should -BeLike '*incompatible with release*'
+			($warnings -join "`n") | Should -Match ([regex]::Escape($leftover.FullName))
+			Test-Path -LiteralPath (Join-Path $leftover.FullName "extracted/VeeamNotify-$newVersion/config/conf.json") | Should -BeTrue
+		}
+		finally {
+			[IO.Directory]::Delete($leftover.FullName, $true)
+		}
+	}
+
 	It 'reports the schema field and rule without exposing the invalid value' {
 		$secret = 'sentinel-secret-http-method'
 		$invalid = Get-Content -LiteralPath $config -Raw | ConvertFrom-Json
