@@ -10,6 +10,7 @@
       "managerFilePatterns": [".github/scripts/Run-Pester.ps1", ".github/workflows/script-analyzer.yml"],
       "matchStrings": ["\\$(?<depName>Pester|PSScriptAnalyzer)Version = '(?<currentValue>[^']+)'"],
       "datasourceTemplate": "nuget",
+      "versioningTemplate": "semver",
       "registryUrlTemplate": "https://www.powershellgallery.com/api/v2"
     }
   ]
