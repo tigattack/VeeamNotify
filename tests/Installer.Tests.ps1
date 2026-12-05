@@ -23,13 +23,7 @@ Describe 'Installer.ps1' {
 		$decoy = New-Item -Path (Join-Path $installDir.FullName 'aaa-VeeamNotify-decoy') -ItemType Directory
 		$marker = Join-Path $decoy.FullName 'marker'
 		Set-Content -LiteralPath $marker -Value 'keep me'
-		Mock Invoke-RestMethod {
-			switch ([string]$Uri) {
-				"$api/releases" { return @() }
-				"$api/branches" { return [pscustomobject]@{ name = $fixtureBranch } }
-				default { throw "Unexpected API request: $Uri" }
-			}
-		}
+		Mock Invoke-RestMethod { throw "Unexpected API request: $Uri" }
 		Mock Invoke-WebRequest {
 			[string]$Uri | Should -BeExactly "$api/zipball/$fixtureBranch"
 			Copy-Item -LiteralPath $fixtureArchive -Destination $OutFile
@@ -37,6 +31,7 @@ Describe 'Installer.ps1' {
 
 		& $installerPath -Branch $fixtureBranch -InstallParentPath $installDir.FullName -NonInteractive
 		$LASTEXITCODE | Should -Be 0
+		Should -Invoke Invoke-RestMethod -Exactly -Times 0
 		Should -Invoke Invoke-WebRequest -Exactly -Times 1
 		$projectDir = Join-Path $installDir.FullName 'VeeamNotify'
 		foreach ($file in $files) {
@@ -46,13 +41,15 @@ Describe 'Installer.ps1' {
 		@(Get-ChildItem -LiteralPath $installDir.FullName).Count | Should -Be 2
 	}
 
-	It 'queries releases once when installing the latest stable release' {
-		$installDir = Join-Path $TestDrive 'release install'
+	It 'installs <Tag> with -<Selector> <Value> without querying branches' -ForEach @(
+		@{ Selector = 'Latest'; Value = 'Release'; Tag = 'v1.0'; Prerelease = $false }
+		@{ Selector = 'Version'; Value = 'v1.1.0-rc.1'; Tag = 'v1.1.0-rc.1'; Prerelease = $true }
+	) {
+		$installDir = Join-Path $TestDrive "release $Tag"
 		$releaseUrl = 'https://example.invalid/stable.zip'
 		Mock Invoke-RestMethod {
 			switch ([string]$Uri) {
-				"$api/releases" { return @{ tag_name = 'v1.0'; prerelease = $false; assets = @(@{ browser_download_url = $releaseUrl }) } }
-				"$api/branches" { return @() }
+				"$api/releases" { return @{ tag_name = $Tag; prerelease = $Prerelease; assets = @(@{ browser_download_url = 'https://example.invalid/checksums.txt' }, @{ browser_download_url = $releaseUrl }) } }
 				default { throw "Unexpected API request: $Uri" }
 			}
 		}
@@ -61,18 +58,33 @@ Describe 'Installer.ps1' {
 			Copy-Item -LiteralPath $fixtureArchive -Destination $OutFile
 		}
 
-		& $installerPath -Latest Release -InstallParentPath $installDir -NonInteractive
+		$source = @{ $Selector = $Value }
+		& $installerPath @source -InstallParentPath $installDir -NonInteractive
 
 		$LASTEXITCODE | Should -Be 0
-		Should -Invoke Invoke-RestMethod -Exactly -Times 1 -ParameterFilter { [string]$Uri -eq "$api/releases" }
+		Should -Invoke Invoke-RestMethod -Exactly -Times 1 -Scope It -ParameterFilter { [string]$Uri -eq "$api/releases" }
+		Should -Invoke Invoke-RestMethod -Exactly -Times 0 -ParameterFilter { [string]$Uri -eq "$api/branches" }
 		Join-Path $installDir 'VeeamNotify/Bootstrap.ps1' | Should -Exist
+	}
+
+	It 'throws when no stable release is published' {
+		Mock Invoke-RestMethod { return @() }
+
+		{ & $installerPath -Latest Release -InstallParentPath (Join-Path $TestDrive 'missing release') -NonInteractive } |
+			Should -Throw 'No published release of the requested type is available.'
+	}
+
+	It 'preserves the original release lookup failure' {
+		Mock Invoke-RestMethod { throw [System.Net.WebException]::new('Could not resolve GitHub') }
+
+		{ & $installerPath -Latest Release -InstallParentPath (Join-Path $TestDrive 'failed lookup') -NonInteractive } |
+			Should -Throw -ExceptionType ([System.Net.WebException]) -ExpectedMessage 'Could not resolve GitHub'
 	}
 
 	It 'rejects an archive with top-level files and cleans its workspace' {
 		$installDir = Join-Path $TestDrive 'malformed install'
 		$malformed = Join-Path $TestDrive 'malformed.zip'
 		Compress-Archive -LiteralPath (Join-Path $repoRoot 'Bootstrap.ps1'), (Join-Path $repoRoot 'AlertSender.ps1') -DestinationPath $malformed
-		Mock Invoke-RestMethod { [pscustomobject]@{ name = $fixtureBranch } }
 		Mock Invoke-WebRequest { Copy-Item -LiteralPath $malformed -Destination $OutFile }
 
 		{ & $installerPath -Branch $fixtureBranch -InstallParentPath $installDir -NonInteractive } | Should -Throw '*exactly one top-level directory*'

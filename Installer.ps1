@@ -53,8 +53,6 @@ param(
 	[String]$InstallParentPath = 'C:\VeeamScripts',
 
 	[Parameter(ParameterSetName = 'Version', Position = 1, Mandatory)]
-	# Built-in parameter validation disabled - See https://github.com/tigattack/VeeamNotify/issues/50
-	# [ValidatePattern('^v(\d+\.)?(\d+\.)?(\*|\d+)$')]
 	[String]$Version,
 
 	[Parameter(ParameterSetName = 'Release', Position = 1, Mandatory)]
@@ -92,9 +90,6 @@ function Test-InstallationPrerequisites {
 		[string]$InstallPath,
 
 		[Parameter()]
-		[string]$Version,
-
-		[Parameter()]
 		[string]$Latest,
 
 		[switch]$Upgrade
@@ -122,12 +117,6 @@ function Test-InstallationPrerequisites {
 		return $false
 	}
 
-	# Validate Version parameter if provided
-	if ($Version -and $Version -notmatch '^v(\d+\.)?(\d+\.)?(\*|\d+)$') {
-		Write-Warning "Version parameter value '$Version' does not match the version naming structure."
-		return $false
-	}
-
 	# Validate Latest parameter if provided
 	if ($Latest -and $Latest -notin 'Release', 'Prerelease') {
 		Write-Warning "Latest parameter value must be one of 'Release' or 'Prelease'."
@@ -142,17 +131,11 @@ function Get-GitHubReleaseInfo {
 	[OutputType([hashtable])]
 	param (
 		[Parameter(Mandatory)]
-		[string]$Project,
-
-		[switch]$Upgrade
+		[string]$Project
 	)
 
-	[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 	try {
-		$releases = Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/releases" -Method Get
-		$branches = if (-not $Upgrade) {
-			(Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/branches" -Method Get).name
-		}
+		$releases = Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/releases" -Method Get -ErrorAction Stop
 
 		# Parse latest release and latest prerelease
 		$latestPrerelease = $null
@@ -172,15 +155,13 @@ function Get-GitHubReleaseInfo {
 
 		return @{
 			Releases         = $releases
-			Branches         = $branches
 			LatestPrerelease = $latestPrerelease
 			LatestStable     = $latestStable
 		}
 	}
 	catch {
-		$versionStatusCode = $_.Exception.Response.StatusCode.value__
 		Write-Warning "Failed to query GitHub for $Project releases."
-		throw "HTTP status code: $versionStatusCode"
+		throw
 	}
 }
 
@@ -196,7 +177,7 @@ function Get-GitHubPRInfo {
 	)
 
 	try {
-		$prInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/pulls/$PullRequestId" -Method Get
+		$prInfo = Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/pulls/$PullRequestId" -Method Get -ErrorAction Stop
 		return $prInfo
 	}
 	catch {
@@ -232,14 +213,11 @@ function Get-InstallationSource {
 		[Parameter()]
 		[switch]$NonInteractive,
 
-		[Parameter(Mandatory)]
-		[hashtable]$GitHubInfo,
-
-		[switch]$Upgrade
+		[Parameter()]
+		[hashtable]$GitHubInfo
 	)
 
 	$releases = $GitHubInfo.Releases
-	$branches = $GitHubInfo.Branches
 	$latestStable = $GitHubInfo.LatestStable
 	$latestPrerelease = $GitHubInfo.LatestPrerelease
 
@@ -276,12 +254,10 @@ function Get-InstallationSource {
 		}
 
 		# Set download type
-		$releasePrompt = $false
 		switch ($downloadQuery_result) {
 			0 {
 				if ($latestStable -and $latestPrerelease) {
 					# Query release stream
-					$releasePrompt = $true
 					$releaseTypePrompt = @{
 						Title       = 'Release Selection'
 						Description = "Which release type would you like to install?`nLatest stable: $latestStable`nLatest prerelease: $latestPrerelease"
@@ -321,12 +297,13 @@ function Get-InstallationSource {
 							"Please enter the version you wish to install.`nAvailable versions:`n $(foreach ($tag in $releases.tag_name) {"$tag`n"})",
 							'Version'
 						)).Version
-					if ($releases.tag_name -notcontains $Version) { Write-Host "`nInvalid version, please try again." }
+					if ($releases.tag_name -cnotcontains $Version) { Write-Host "`nInvalid version, please try again." }
 				} until (
-					$releases.tag_name -contains $Version
+					$releases.tag_name -ccontains $Version
 				)
 			}
 			2 {
+				$branches = (Invoke-RestMethod -Uri "https://api.github.com/repos/tigattack/$Project/branches" -Method Get -ErrorAction Stop).name
 				do {
 					$Branch = ($host.UI.Prompt(
 							'Branch Selection',
@@ -359,11 +336,6 @@ function Get-InstallationSource {
 
 	# Download branch if specified
 	if ($Branch) {
-		# Throw if branch not found
-		if (-not $branches.Contains($Branch)) {
-			throw "Branch '$Branch' not found. Will not prompt for branch in non-interactive mode."
-		}
-
 		# Set $releaseName to branch name
 		$releaseName = $Branch
 
@@ -372,13 +344,10 @@ function Get-InstallationSource {
 	}
 	# Download pull request if specified
 	elseif ($PullRequest) {
-		try {
-			$prInfo = Get-GitHubPRInfo -Project $Project -PullRequestId $PullRequest
-			$prCreator = $prInfo.user.login
-			$prRepoName = $prInfo.head.repo.name
-			$prSrcBranch = $prInfo.head.ref
-		}
-		catch { exit 1 }
+		$prInfo = Get-GitHubPRInfo -Project $Project -PullRequestId $PullRequest
+		$prCreator = $prInfo.user.login
+		$prRepoName = $prInfo.head.repo.name
+		$prSrcBranch = $prInfo.head.ref
 		$downloadUrl = "https://api.github.com/repos/${prCreator}/${prRepoName}/zipball/$prSrcBranch"
 		$releaseName = "PR #$PullRequest by $prCreator"
 	}
@@ -399,24 +368,18 @@ function Get-InstallationSource {
 			$releaseName = $Version
 		}
 
-		if (($Latest -or $releasePrompt) -and (-not $releaseName)) {
-			if ($Upgrade) { throw 'No published release of the requested type is available.' }
-			Write-Warning 'A release of the specified type could not found.'
-			exit
+		if (-not $releaseName) {
+			throw 'No published release of the requested type is available.'
 		}
 
-		# Define download URL
-		foreach ($i in $releases) {
-			if ($i.tag_name -eq $releaseName) {
-				$downloadUrl = $i.assets[0].browser_download_url
-				break
-			}
+		$release = $releases | Where-Object { $_.tag_name -ceq $releaseName } | Select-Object -First 1
+		if (-not $release) {
+			throw "No published release found for tag '$releaseName'."
 		}
 
+		$downloadUrl = $release.assets.browser_download_url | Where-Object { $_ -like '*.zip' } | Select-Object -First 1
 		if (-not $downloadUrl) {
-			if ($Upgrade) { throw "No download URL found for release '$releaseName'." }
-			Write-Warning "No download URL found for release '$releaseName'."
-			exit
+			throw "No ZIP download URL found for release '$releaseName'."
 		}
 	}
 
@@ -456,17 +419,11 @@ function Expand-ProjectArchive {
 	# Download project from GitHub
 	try {
 		Write-Host "`nDownloading $Project $ReleaseName from GitHub..."
-		Invoke-WebRequest @DownloadParams
+		Invoke-WebRequest @DownloadParams -ErrorAction Stop
 	}
 	catch {
-		$downloadStatusCode = $_.Exception.Response.StatusCode.value__
 		Write-Warning "Failed to download $Project $ReleaseName."
-		if ($_.Exception.Response) {
-			throw "HTTP status code: $downloadStatusCode"
-		}
-		else {
-			throw $_
-		}
+		throw
 	}
 
 	# Unblock downloaded ZIP
@@ -960,15 +917,18 @@ VeeamNotify Installer
 '@
 
 # Validate prerequisites
-$validPrereqs = Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Version $Version -Latest $Latest -Upgrade:$Upgrade
+$validPrereqs = Test-InstallationPrerequisites -Project $project -InstallPath $InstallParentPath -Latest $Latest -Upgrade:$Upgrade
 if (-not $validPrereqs) { exit 1 }
 if ($Upgrade -and -not $Version -and -not $Latest) { $Latest = 'Release' }
 
 # Get GitHub release info
-$gitHubInfo = Get-GitHubReleaseInfo -Project $project -Upgrade:$Upgrade
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+$gitHubInfo = if (-not $Branch -and -not $PullRequest) {
+	Get-GitHubReleaseInfo -Project $project
+}
 
 # Determine what to download and install
-$downloadProperties = Get-InstallationSource -Project $project -Version $Version -Latest $Latest -Branch $Branch -PullRequest $PullRequest -NonInteractive:$NonInteractive -GitHubInfo $gitHubInfo -Upgrade:$Upgrade
+$downloadProperties = Get-InstallationSource -Project $project -Version $Version -Latest $Latest -Branch $Branch -PullRequest $PullRequest -NonInteractive:$NonInteractive -GitHubInfo $gitHubInfo
 
 if ($Upgrade) {
 	Install-ProjectUpgrade -Project $project -InstallParentPath $InstallParentPath -DownloadProperties $downloadProperties
