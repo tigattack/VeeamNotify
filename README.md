@@ -54,7 +54,7 @@ After upgrading Veeam or switching shells, run `resources\DeployVeeamConfigurati
 
 ### Upgrade VeeamNotify
 
-Between Veeam jobs, download the current `Installer.ps1` and run `.\Installer.ps1 -Upgrade` to install the latest stable release. Use `-InstallParentPath` for a custom install location or `-Version` to select a release.
+Between Veeam jobs, download the current `Installer.ps1` and run `.\Installer.ps1 -Upgrade` from an open PowerShell session outside the `VeeamNotify` directory. Close any File Explorer windows open in that directory or its subfolders so Windows can rename it. The installer selects the latest stable release by default. Use `-InstallParentPath` for a custom install location or `-Version` to select a release.
 
 The installer validates your existing `config\conf.json` against the target release before replacing any files. It keeps the config unchanged and does not modify Veeam job hooks. The previous installation, including its logs, stays at the backup path printed by the installer. To roll back, move the new `VeeamNotify` directory aside and rename the backup directory to `VeeamNotify` while no jobs are running.
 
