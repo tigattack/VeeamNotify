@@ -9,18 +9,8 @@ permissions:
   contents: read
 
 jobs:
-  test:
-    uses: ./.github/workflows/pester.yml
-
-  lint:
-    uses: ./.github/workflows/script-analyzer.yml
-
-  build:
-    name: Create release from tag
-    needs: [test, lint]
+  precheck:
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -53,6 +43,25 @@ jobs:
             Write-Host "Config file does not pass schema validation: $($result.Message)"
             exit 1
           }
+
+  test:
+    needs: [precheck]
+    uses: ./.github/workflows/pester.yml
+
+  lint:
+    needs: [precheck]
+    uses: ./.github/workflows/script-analyzer.yml
+
+  build:
+    name: Create release from tag
+    needs: [precheck, test, lint]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Create release asset
         run: |
