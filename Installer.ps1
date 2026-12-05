@@ -340,7 +340,7 @@ function Get-InstallationSource {
 		$releaseName = $Branch
 
 		# Define download URL
-		$downloadUrl = "https://api.github.com/repos/tigattack/$Project/zipball/$Branch"
+		$downloadUrl = "https://api.github.com/repos/tigattack/$Project/zipball/refs/heads/$Branch"
 	}
 	# Download pull request if specified
 	elseif ($PullRequest) {

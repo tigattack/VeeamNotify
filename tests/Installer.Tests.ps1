@@ -25,7 +25,7 @@ Describe 'Installer.ps1' {
 		Set-Content -LiteralPath $marker -Value 'keep me'
 		Mock Invoke-RestMethod { throw "Unexpected API request: $Uri" }
 		Mock Invoke-WebRequest {
-			[string]$Uri | Should -BeExactly "$api/zipball/$fixtureBranch"
+			[string]$Uri | Should -BeExactly "$api/zipball/refs/heads/$fixtureBranch"
 			Copy-Item -LiteralPath $fixtureArchive -Destination $OutFile
 		}
 
