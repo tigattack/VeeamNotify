@@ -1,6 +1,6 @@
 param ([switch]$Smoke)
 
-$PesterVersion = '5.9.1'
+$PesterVersion = '5.9.2'
 Install-Module Pester -RequiredVersion $PesterVersion -Repository PSGallery -Scope CurrentUser -Force
 Import-Module Pester -RequiredVersion $PesterVersion
 
